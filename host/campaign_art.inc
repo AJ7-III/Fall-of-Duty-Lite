@@ -32,27 +32,62 @@ uint16_t campaignMaterial(Assets& assets, uint16_t color, bool emissive = false)
     return id;
 }
 
-uint16_t campaignFabric(Assets& assets, uint16_t color) {
+template<class Sample>
+void pigmentTile(Assets& assets, uint16_t id, Sample sample) {
     constexpr int size = 64;
     Texture texture{size, size, {}};
     texture.pixels.reserve(size * size);
-    for (int y = 0; y < size; ++y) {
-        for (int x = 0; x < size; ++x) {
-            const int thread = x % 4 == 0 ? 4 : y % 4 == 2 ? -4 : 0;
-            const int fade = int(grain(x / 4, y / 3)) / 3 + tileNoise(x, y, size, 8) / 2 - 6;
-            const int shade = thread + fade;
-            texture.pixels.push_back(duskTint(color, shade, shade, shade));
-        }
-    }
-    const auto id = campaignMaterial(assets, color);
+    for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x)
+        texture.pixels.push_back(sample(x, y));
     assets.materials[id].texture = int16_t(assets.textures.size());
     assets.textures.push_back(std::move(texture));
+}
+
+uint16_t campaignFabric(Assets& assets, uint16_t color) {
+    const auto id = campaignMaterial(assets, color);
+    pigmentTile(assets, id, [color](int x, int y) {
+        const int twill = (x + 2 * y) % 4 == 0 ? 4 : -2;
+        const int nap = tileNoise(x, y, 64, 16) + tileNoise(x, y, 64, 4) - 15;
+        return duskTint(color, nap + twill, nap + twill, nap + twill);
+    });
     return id;
+}
+
+// Rest-space coordinates also serve every position-only animation frame.
+void mapCampaignSurface(Mesh& mesh, float repeat) {
+    for (auto& vertex : mesh.vertices) {
+        const Vec3 p = vertex.position;
+        vertex.u = (p.z + .61f * p.x) * repeat;
+        vertex.v = (p.y + .43f * p.x) * repeat;
+    }
+}
+
+void finishCampaignModels(Assets& assets, uint16_t firstMaterial) {
+    for (auto surface : modelSurfaces) {
+        const auto id = uint16_t(firstMaterial + surface), variant = assets.enforcerUniform[id];
+        if (variant == id) continue;
+        auto& material = assets.materials[variant];
+        material.finish = assets.materials[id].finish;
+        pigmentTile(assets, variant, [&](int x, int y) { return modelPigment(surface, material.color, x, y); });
+    }
+    for (auto* mesh : {&assets.alienTrooper, &assets.alienEnforcer, &assets.alienRayGun,
+                       &assets.alienHeavyRayGun, &assets.alienDrone, &assets.alienUplink, &assets.relayTerminal,
+                       &assets.alienRayRings, &assets.alienHeavyRayRings})
+        mapCampaignSurface(*mesh, 1.9f);
+    mapCampaignSurface(assets.transportHelo, .68f);
+    mapCampaignSurface(assets.transportRotor, .68f);
+    auto& helo = assets.transportHelo;
+    for (const auto& tri : helo.triangles) if (tri.material == firstMaterial + HeloGlass) {
+        for (auto i : {tri.a, tri.b, tri.c}) {
+            auto& vertex = helo.vertices[i];
+            vertex.v = std::clamp((vertex.position.y - 1.61f) / .74f, .01f, .99f);
+        }
+    }
 }
 
 struct CharacterMaterials {
     uint16_t skin, shadow, hair, jacket, seam, pants, gear, accent;
-    uint16_t boot, eye, iris, metal;
+    uint16_t boot, eye, iris, metal, face;
 };
 
 void writeCampaignHead(CreatureWriter& w, const HumanPose& pose, CampaignHuman person,
@@ -85,7 +120,7 @@ void writeCampaignHead(CreatureWriter& w, const HumanPose& pose, CampaignHuman p
             const auto& lo = rings[r - 1];
             const auto& hi = rings[r];
             w.quad(ring(lo, i), ring(lo, i + 1), ring(hi, i + 1), ring(hi, i), head,
-                   r == 1 ? m.shadow : m.skin);
+                   r == 1 ? m.shadow : (i < sides/4 || i >= 3*sides/4) ? m.face : m.skin);
         }
         w.tri(ring(rings[0], i), ring(rings[0], i + 1), at(0, -.122f, .018f), head, m.shadow);
         w.tri(ring(rings[7], i), ring(rings[7], i + 1), at(0, .137f, -.015f), head, m.skin);
@@ -99,7 +134,7 @@ void writeCampaignHead(CreatureWriter& w, const HumanPose& pose, CampaignHuman p
     for (const float s : {-1.f, 1.f}) {
         const Vec3 wing = at(s * (walt ? .020f : .015f), -.045f, .092f);
         const Vec3 sideWall = at(s * .020f, -.013f, .081f);
-        w.quad(bridge, sideWall, wing, tip, head, m.skin);
+        w.quad(bridge, sideWall, wing, tip, head, m.face);
         w.tri(wing, septum, tip, head, m.shadow);
         const auto socket = [&](float x, float y, float z) { return at(s * x, y, z); };
         const Vec3 inner = socket(.024f, .010f, .087f), outer = socket(.067f, .014f, .064f);
@@ -113,18 +148,21 @@ void writeCampaignHead(CreatureWriter& w, const HumanPose& pose, CampaignHuman p
                {.011f, .016f, .012f}, {.013f, .012f, .012f}, 8, side, m.skin);
         if (nora) {
             // Small, thin spectacle rims, following the curve of the cheeks.
-            const Vec3 a = socket(.017f, .030f, .102f), b = socket(.066f, .032f, .081f);
-            const Vec3 c = socket(.063f, -.002f, .083f), d = socket(.022f, -.003f, .100f);
-            for (const auto& edge : {std::array{a,b}, std::array{b,c}, std::array{c,d}, std::array{d,a}})
-                w.tube({edge[0], edge[1]}, {.0034f, .0034f}, {.0034f, .0034f}, 4, up, m.iris);
-            w.tube({b, at(s * .097f, .023f, -.010f)}, {.0031f, .0031f}, {.0031f, .0031f}, 4, up, m.iris);
+            const auto rim = [&](int i, float inset) {
+                const float a = 2 * pi * (i % 10) / 10;
+                const float x = .044f + (.028f - inset) * std::cos(a);
+                return socket(x, .015f + (.019f - inset) * std::sin(a), .112f - .41f * x);
+            };
+            for (int i = 0; i < 10; ++i)
+                w.quad(rim(i, 0), rim(i + 1, 0), rim(i + 1, .003f), rim(i, .003f), head, m.iris);
+            w.tube({rim(0, 0), at(s * .097f, .023f, -.010f)}, {.002f, .002f}, {.002f, .002f}, 4, up, m.iris);
         }
     }
     w.quad(at(-.027f, -.067f, .083f), at(0, -.072f, .092f), at(.027f, -.067f, .083f),
            at(0, -.063f, .094f), head, m.shadow);
     if (nora) {
-        w.tube({at(-.017f, .028f, .102f), at(0, .032f, .107f), at(.017f, .028f, .102f)},
-               {.003f, .003f, .003f}, {.003f, .003f, .003f}, 4, up, m.iris);
+        w.tube({at(-.017f, .020f, .105f), at(0, .024f, .107f), at(.017f, .020f, .105f)},
+               {.002f, .002f, .002f}, {.002f, .002f, .002f}, 4, up, m.iris);
     }
     if (walt) {
         w.quad(at(-.032f, -.059f, .088f), at(-.015f, -.050f, .097f), at(.015f, -.050f, .097f),
@@ -167,7 +205,11 @@ void writeCampaignHead(CreatureWriter& w, const HumanPose& pose, CampaignHuman p
             const Vec3 a = strand(i, .093f, -.007f), b = strand(i + 1, .093f, -.007f);
             const Vec3 c = strand(i + 1, .084f, .076f), d = strand(i, .084f, .076f);
             w.quad(a, b, c, d, head, m.hair);
-            w.tri(d, c, at(.012f, nora ? .149f : .143f, -.021f), head, m.hair);
+            const auto crown = [&](Vec3 rim) {
+                return rim * .54f + at(.012f, .184f, -.021f) * .46f;
+            };
+            w.quad(d, c, crown(c), crown(d), head, m.hair);
+            w.tri(crown(d), crown(c), at(.012f, nora ? .149f : .143f, -.021f), head, m.hair);
         }
         if (nora) {
             w.tube({at(.024f, .035f, -.089f), at(.048f, -.045f, -.125f), at(.065f, -.135f, -.133f),
@@ -253,7 +295,7 @@ CampaignRig campaignRig(unsigned slot, CampaignHuman person, const CharacterDesi
         auto& limb = limbs[l];
         limb.hip = pelvis + Vec3{s * .108f, -.017f, moving ? -.044f * swing * s : 0.f};
         limb.knee = campaignKnee(limb.hip, limb.ankle, s, cover ? 1.f : .24f);
-        limb.shoulder = shoulders + Vec3{s * .206f, s * swing * (moving ? .014f : .008f), 0};
+        limb.shoulder = shoulders + Vec3{s * .196f, -.025f + s * swing * (moving ? .014f : .008f), 0};
         if (cover) {
             limb.elbow = limb.shoulder + Vec3{s * (.145f - peek * .18f), .035f, .151f};
             limb.wrist = head + Vec3{s * (.106f + peek * .15f), .079f - peek * .30f, .050f + peek * .16f};
@@ -308,12 +350,14 @@ void writeCampaignPerson(CreatureWriter& w, const CampaignRig& rig, CampaignHuma
     const Vec3 lower = hem + forwardDir * .127f, back = chest - forwardDir * .149f;
     ++w.part;
     if (!military) {
-        const float zipper = nora ? .032f : .007f;
+        const float zipper = .006f;
         w.quad(lower - right * zipper, lower + right * zipper, top + right * .018f, top - right * .011f,
                chest, m.seam);
+        if (nora)
+            w.tri(top - right * .060f, top + right * .060f, front + forwardDir * .003f, chest, m.gear);
         for (const float s : {-1.f, 1.f}) {
-            w.tri(top + right * (s * .100f), top + right * (s * .058f) + up * .058f,
-                  front + right * (s * .029f), chest, nora ? m.gear : m.seam);
+            w.tri(top + right * (s * .089f), top + right * (s * .052f) + up * .038f,
+                  top + right * (s * .032f) - up * .061f + forwardDir * .012f, chest, m.seam);
             const Vec3 pocket = front + Vec3{s * .109f, walt ? -.031f : -.097f, -.015f};
             w.quad(pocket + Vec3{-.057f, .025f, .002f}, pocket + Vec3{.057f, .027f, .002f},
                    pocket + Vec3{.051f, -.055f, -.003f}, pocket + Vec3{-.048f, -.058f, -.003f}, chest, m.seam);
@@ -432,6 +476,7 @@ void buildCampaignPeople(Assets& assets) {
     const auto plain = [&](uint16_t color) { return campaignMaterial(assets, color); };
     const auto boot = plain(rgb(43, 44, 43)), eye = plain(rgb(196, 186, 166));
     const auto iris = plain(rgb(39, 29, 27)), metal = plain(rgb(89, 95, 93));
+    assets.materials[metal].finish = Finish::Steel;
     std::vector<unsigned> poses;
     poses.reserve(campaignPoseCount);
     for (size_t i = 0; i < assets.campaignPeople.size(); ++i) {
@@ -443,7 +488,26 @@ void buildCampaignPeople(Assets& assets) {
         const auto& d = campaignDesigns[i];
         const CharacterMaterials m{plain(d.skin), plain(d.shadow), plain(d.hair), campaignFabric(assets, d.jacket),
                                    plain(d.seam), campaignFabric(assets, d.pants), plain(d.gear), plain(d.accent),
-                                   boot, eye, iris, metal};
+                                   boot, eye, iris, metal, plain(d.skin)};
+        for (const auto id : {m.skin, m.shadow, m.face, m.hair, m.jacket, m.pants, m.boot})
+            assets.materials[id].finish = Finish::Curved;
+        pigmentTile(assets, m.face, [&](int x, int y) {
+            const float across = std::abs((x + .5f) / 64.f - .5f), down = (y + .5f) / 64.f;
+            const auto pad = [&](float center, float row, float width, float height) {
+                const float dx = (across - center) / width, dy = (down - row) / height;
+                return std::max(0.f, 1.f - dx * dx - dy * dy);
+            };
+            const float orbit = pad(.20f, .46f, .15f, .09f), cheek = pad(.24f, .60f, .18f, .12f);
+            const float mouth = pad(0, .72f, .13f, .04f), nose = pad(0, .60f, .08f, .16f);
+            const int pore = int(grain(x, y))/4 + tileNoise(x, y, 64, 8)/2 - 5;
+            return duskTint(d.skin, int(18 * cheek + 12 * nose - 24 * orbit - 20 * mouth) + pore,
+                           int(-7 * cheek - 27 * orbit - 41 * mouth) + pore, int(-9 * cheek - 16 * orbit - 22 * mouth) + pore);
+        });
+        pigmentTile(assets, m.hair, [&](int x, int y) {
+            const int strand = (x + tileNoise(x, y, 64, 16) + y / 8) & 7;
+            const int sheen = tileNoise(x, y, 64, 16) - 6 + (strand < 2 ? 10 : strand == 4 ? -6 : 0);
+            return duskTint(d.hair, sheen, sheen * 3 / 4, sheen / 2);
+        });
         auto& model = assets.campaignPeople[i];
         buildPosedMesh(model.body, model.poses, poses,
                        [&](unsigned slot, std::vector<Vertex>& vertices, std::vector<Triangle>* triangles) {
@@ -470,6 +534,17 @@ void buildCampaignPeople(Assets& assets) {
             model.body.vertices[v].u = (p.x + p.z * .68f) * 4.f;
             model.body.vertices[v].v = p.y * 4.f;
         }
+        const auto rig = campaignRig(0, person, d);
+        const Vec3 up = rig.joints.headUp, side = cross(up, normalized(cross(Vec3{1, 0, 0}, up)));
+        const auto head = model.regions[size_t(CampaignPart::Head)];
+        for (size_t v = head.first; v < head.end(); ++v) {
+            Vec3 p = stand.posePositions[v];
+            p = {p.x / d.build, p.y / d.height, p.z};
+            const float twist = rig.twist * motionEase((p.y - rig.joints.pelvis.y) * 2.6f);
+            p = campaignTurn(p, rig.joints.pelvis, -twist) - rig.joints.head;
+            model.body.vertices[v].u = .5f + dot(p, side) / .22f;
+            model.body.vertices[v].v = .5f - dot(p, up) / .28f;
+        }
     }
 }
 
@@ -482,6 +557,9 @@ void buildDesktopScout(Assets& assets) {
     const uint16_t guide = paint(rgb(111, 226, 217), true), beacon = paint(rgb(250, 184, 92), true);
     const uint16_t driveLight = paint(rgb(173, 250, 236), true);
     const auto skin = paint(rgb(163, 170, 153));
+    for (auto id : {keel, slate, ceramic, skin}) assets.materials[id].finish = Finish::Paint;
+    for (auto id : {bronze, copper}) assets.materials[id].finish = Finish::Steel;
+    for (auto id : {glass, glassTop}) assets.materials[id].finish = Finish::Glass;
     constexpr int textureSize = 128;
     Texture panels{textureSize, textureSize, {}};
     panels.pixels.reserve(textureSize * textureSize);
@@ -729,6 +807,12 @@ void buildDesktopDrones(Assets& assets) {
     const auto cyan = paint(rgb(95, 235, 249), true), white = paint(rgb(215, 254, 249), true);
     const auto jamBody = paint(rgb(123, 85, 112)), jamCase = paint(rgb(187, 157, 128));
     const auto fuchsia = paint(rgb(249, 82, 167), true), pink = paint(rgb(255, 184, 203), true);
+    for (auto id : {body, chine, jamBody, jamCase}) assets.materials[id].finish = Finish::Paint;
+    assets.materials[copper].finish = Finish::Steel;
+    for (auto id : {body, jamBody}) {
+        const auto color = assets.materials[id].color;
+        pigmentTile(assets, id, [color](int x, int y) { return modelPigment(AlienHull, color, x, y); });
+    }
     const Vec3 up{0, 1, 0}, right{1, 0, 0}, forwardDir{0, 0, 1};
 
     for (const bool jammer : {false, true}) {
@@ -806,5 +890,6 @@ void buildDesktopDrones(Assets& assets) {
         }
         for (auto& v : mesh.vertices) v.u = v.v = 0;
         finalizeProceduralMesh(mesh);
+        mapCampaignSurface(mesh, 1.8f);
     }
 }

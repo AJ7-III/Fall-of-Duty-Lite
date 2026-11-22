@@ -49,6 +49,10 @@ struct Mesh {
     Vec3 position(size_t i) const { return posePositions.empty() ? vertices[i].position : posePositions[i]; }
 };
 
+#ifndef ESP_PLATFORM
+enum class Finish : uint8_t { Matte, Curved, Steel, Damp, Weathered, Ridge, Paint, Glass, Foliage };
+#endif
+
 struct Material {
     uint16_t color;
     int16_t texture = -1;
@@ -56,6 +60,9 @@ struct Material {
     bool doubleSided = true;
     bool emissive = false;
     uint8_t hazeShift = 0;
+#ifndef ESP_PLATFORM
+    Finish finish = Finish::Matte;
+#endif
 };
 
 struct Texture {
@@ -330,6 +337,9 @@ struct Assets : ArenaGeometry {
     uint16_t walkFrameCount = 0, runFrameCount = 0;
     Arena arena = Arena::ShipBox;
     BriarHouseMode briarHouseMode = BriarHouseMode::Standard;
+#ifndef ESP_PLATFORM
+    bool desktopScenery = false;
+#endif
     ArenaBaseline briarBaseline;
     std::shared_ptr<const ArenaGeometry> timberline;
     std::shared_ptr<const ArenaGeometry> scoutInterior;

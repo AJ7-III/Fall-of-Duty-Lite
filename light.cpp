@@ -235,19 +235,65 @@ float lampLight(const Field& field, const std::vector<BakedLight>& lamps, Vec3 p
 uint8_t SurfaceLight::level(Vec3 normal, unsigned scale) const {
     const float lenSq = dot(normal, normal);
     const float inverse = lenSq > 1e-12f ? fastInvSqrt(lenSq) : 1e6f;
-    const float light = fill + (dot(normal, lift) + std::max(0.f, dot(normal, beam))) * inverse;
+    float direct = std::max(0.f, dot(normal, beam));
+#ifndef ESP_PLATFORM
+    direct += std::max(0.f, dot(normal, local));
+#endif
+    const float light = fill + (dot(normal, lift) + direct) * inverse;
     return uint8_t(std::clamp(light * float(scale) + 0.5f, 1.0f, 255.0f));
 }
 
 uint64_t SceneLight::bytes() const {
-    return map_.capacity() + faces.capacity() * sizeof(FaceLight) + patches.capacity() * sizeof(GroundPatch);
+    return map_.capacity() + faces.capacity() * sizeof(FaceLight) + patches.capacity() * sizeof(GroundPatch)
+#ifndef ESP_PLATFORM
+         + probes_.capacity() * sizeof(Probe)
+#endif
+         ;
 }
 
-void SceneLight::bake(const Assets& assets, const ArenaGeometry& geometry) {
+#ifndef ESP_PLATFORM
+Vec3 SceneLight::localBeam(Vec3 p) const {
+    if (probes_.empty() || p.y >= 5.f) return {};
+    constexpr int span = size / 4;
+    const float x = (p.x - minX_) * inverseCell_ * .25f - .5f;
+    const float z = (p.z - minZ_) * inverseCell_ * .25f - .5f;
+    if (!(x >= 0 && z >= 0 && x < span - 1 && z < span - 1)) return {};
+    const auto* row = &probes_[int(z) * span + int(x)];
+    const auto unpack = [](Probe v) { return Vec3{float(v.x), float(v.y), float(v.z)}; };
+    const float u = x - int(x), v = z - int(z);
+    const Vec3 a = unpack(row[0]) * (1 - u) + unpack(row[1]) * u;
+    const Vec3 b = unpack(row[span]) * (1 - u) + unpack(row[span + 1]) * u;
+    return (a + (b - a) * v) * (std::clamp((5.f - p.y) * .4f, 0.f, 1.f) / 127.f);
+}
+#endif
+
+void SceneLight::bake(const Assets& assets, const ArenaGeometry& geometry, [[maybe_unused]] bool weatherSurfaces) {
     const bool dusk = assets.arena == Arena::BriarHouse && assets.briarHouseMode == BriarHouseMode::Invasion;
     const LightProfile& profile = &geometry == assets.scoutInterior.get() ? scoutProfile :
                                   &geometry == assets.timberline.get() ? basinProfile : dusk ? duskProfile : daylightProfile;
     sun = profile.sun;
+#ifndef ESP_PLATFORM
+    reflection = 0;
+    probes_.clear();
+    if (weatherSurfaces) {
+        struct Spectrum { Vec3 sky, key; uint16_t reflection; };
+        constexpr Spectrum overcast{{.88f, .96f, 1.10f}, {1.04f, 1.01f, .97f}, 0xb65b};
+        constexpr Spectrum evening{{.79f, .88f, 1.15f}, {1.14f, .98f, .82f}, 0xce59};
+        constexpr Spectrum alpine{{.84f, .94f, 1.13f}, {1.09f, 1.02f, .92f}, 0xb6bb};
+        constexpr Spectrum interior{{.68f, .86f, 1.02f}, {1.08f, 1.01f, .86f}, 0xb6da};
+        const auto& spectrum = &profile == &scoutProfile ? interior : &profile == &basinProfile ? alpine :
+                               dusk ? evening : overcast;
+        reflection = spectrum.reflection;
+        for (unsigned i = 0; i < diffuse.size(); ++i) {
+            const float energy = i / 255.f;
+            const float t = std::clamp((energy - .42f) * 2.4f, 0.f, 1.f);
+            const Vec3 tint = spectrum.sky + (spectrum.key - spectrum.sky) * (t * t * (3 - 2 * t));
+            const Vec3 gain = tint * (256.f * std::pow(energy, .79f));
+            const auto channel = [](float n) { return uint16_t(std::min(256.f, n + .5f)); };
+            diffuse[i] = {channel(gain.x), channel(gain.y), channel(gain.z)};
+        }
+    }
+#endif
     movingCoefficients_ = {profile.ambient * (.5f + .5f * profile.bounce) * profile.exposure,
                            profile.ambient * .5f * (1.f - profile.bounce) * profile.exposure,
                            profile.direct * profile.exposure};
@@ -274,6 +320,13 @@ void SceneLight::bake(const Assets& assets, const ArenaGeometry& geometry) {
         for (const auto& triangle : world.triangles) {
             // Glass lets the sky through, and a pane can break.
             if (triangle.glass >= 0 || assets.materials[triangle.material].alpha < 255) continue;
+#ifndef ESP_PLATFORM
+            // Sparse bough samples cast broken shade without filling every gap between the leaves.
+            if (assets.materials[triangle.material].finish == Finish::Foliage) {
+                field.mark((world.position(triangle.a) + world.position(triangle.b) + world.position(triangle.c)) / 3.f);
+                continue;
+            }
+#endif
             field.add(world.vertices[triangle.a].position, world.vertices[triangle.b].position,
                       world.vertices[triangle.c].position);
         }
@@ -293,6 +346,28 @@ void SceneLight::bake(const Assets& assets, const ArenaGeometry& geometry) {
             field.add(g0, g2, g3);
         }
         field.settle();
+#ifndef ESP_PLATFORM
+        if (weatherSurfaces && !geometry.lamps.empty()) {
+            constexpr int span = size / 4;
+            probes_.resize(span * span);
+            const auto encode = [](float n) { return int8_t(std::round(127.f * std::clamp(n, -.65f, .65f))); };
+            for (int z = 0; z < span; ++z) for (int x = 0; x < span; ++x) {
+                const Vec3 p{minX_ + (4 * x + 2) * cell_, 1.35f, minZ_ + (4 * z + 2) * cell_};
+                Vec3 beam{};
+                for (const auto& lamp : geometry.lamps) {
+                    const Vec3 delta = lamp.position - p;
+                    const float squared = dot(delta, delta);
+                    if (squared < .01f || squared >= lamp.radius * lamp.radius) continue;
+                    const float distance = std::sqrt(squared);
+                    const Vec3 direction = delta / distance;
+                    if (field.reach(p, direction, cell_, distance - cell_) != escaped) continue;
+                    const float falloff = 1.f - distance / lamp.radius;
+                    beam += direction * (lamp.strength * falloff * falloff);
+                }
+                probes_[z * span + x] = {encode(beam.x), encode(beam.y), encode(beam.z)};
+            }
+        }
+#endif
     }
 
     if (field.size) {
@@ -362,6 +437,11 @@ void SceneLight::bake(const Assets& assets, const ArenaGeometry& geometry) {
     }
 
     faces.resize(world.triangles.size());
+#ifndef ESP_PLATFORM
+    // The distant ridge uses shared corner light. Discard the sums once the bake is done.
+    struct RidgeLight { uint16_t sum = 0, count = 0; };
+    std::vector<RidgeLight> ridge;
+#endif
     for (size_t i = 0; i < world.triangles.size(); ++i) {
         const auto& triangle = world.triangles[i];
         auto& face = faces[i];
@@ -379,6 +459,24 @@ void SceneLight::bake(const Assets& assets, const ArenaGeometry& geometry) {
             continue;
         }
         const Vec3 normal = turned * (-1 / doubled);
+#ifndef ESP_PLATFORM
+        if (assets.materials[triangle.material].finish == Finish::Foliage) {
+            const Vec3 leaf = normalized({normal.x * .36f, .85f, normal.z * .36f});
+            const uint8_t lit = level(shade(leaf, .93f, .88f, profile), profile);
+            face = {{lit, lit, lit}, lit};
+            continue;
+        }
+        if (weatherSurfaces && assets.materials[triangle.material].finish == Finish::Ridge) {
+            if (ridge.empty()) ridge.resize(world.vertices.size());
+            const uint8_t lit = level(shade(normal, 1.f, 1.f, profile), profile);
+            for (auto v : {triangle.a, triangle.b, triangle.c}) {
+                ridge[v].sum += lit;
+                ++ridge[v].count;
+            }
+            face = {{lit, lit, lit}, lit};
+            continue;
+        }
+#endif
 
         // Flat textured faces at ground level take their light from the map.
         const float du1 = corners[1]->u - corners[0]->u, dv1 = corners[1]->v - corners[0]->v;
@@ -402,8 +500,14 @@ void SceneLight::bake(const Assets& assets, const ArenaGeometry& geometry) {
 
         const Vec3 center = (a + b + c) / 3;
         const auto lit = [&](Vec3 point, Vec3 direction, bool thorough) {
-            const float daylight = faceLight(field, point, direction, thorough, profile);
-            return level(daylight + lampLight(field, geometry.lamps, point, direction), profile);
+            float light = faceLight(field, point, direction, thorough, profile) + lampLight(field, geometry.lamps, point, direction);
+#ifndef ESP_PLATFORM
+            if (weatherSurfaces && assets.materials[triangle.material].finish == Finish::Weathered && std::abs(direction.y) < .65f) {
+                const float splash = std::clamp(1.f - point.y / .85f, 0.f, 1.f);
+                light *= 1.f - .28f * splash;
+            }
+#endif
+            return level(light, profile);
         };
         if (doubled * 0.5f >= largeFace) {
             // Corners carry their own light so a wall darkens toward the ground.
@@ -415,6 +519,17 @@ void SceneLight::bake(const Assets& assets, const ArenaGeometry& geometry) {
         }
         face.back = lit(center, normal * -1, false);
     }
+#ifndef ESP_PLATFORM
+    if (!ridge.empty()) for (size_t i = 0; i < world.triangles.size(); ++i) {
+        const auto& tri = world.triangles[i];
+        if (assets.materials[tri.material].finish != Finish::Ridge) continue;
+        int corner = 0;
+        for (auto v : {tri.a, tri.b, tri.c}) {
+            if (ridge[v].count) faces[i].front[corner] = uint8_t(ridge[v].sum / ridge[v].count);
+            ++corner;
+        }
+    }
+#endif
 }
 
 } // namespace fod

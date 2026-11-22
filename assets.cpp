@@ -636,6 +636,29 @@ bool Assets::load(const char* path, std::string& error) {
         }
     }
     if (!validReferences(next)) return failed("Game pack asset indices are invalid.");
+#ifndef ESP_PLATFORM
+    // Schema 7 stores the palette in export order. Match the shipped art before
+    // assigning finishes to its unnamed materials. Other palettes use matte.
+    if (schema == 7 && next.artSeed == 1299857073 && next.textures.size() == 67 &&
+        next.materials.size() > 115 && next.materials[97].texture == 57 && next.materials[115].texture == 64) {
+        for (auto& mat : next.materials) {
+            const int slot = mat.texture;
+            if ((slot >= 34 && slot <= 39) || (slot >= 52 && slot <= 54) || (slot >= 64 && slot <= 66))
+                mat.finish = Finish::Curved;
+            if (slot == 9) mat.finish = Finish::Damp;
+            if (slot == 11) mat.finish = Finish::Weathered;
+            if (slot == 1 || (slot >= 12 && slot <= 22 && slot != 15) || slot == 23 || slot == 30 || slot == 31)
+                mat.finish = Finish::Paint;
+            if (slot == 3 || slot == 5 || slot == 6 || slot == 33 || slot == 60 || slot == 61)
+                mat.finish = Finish::Glass;
+        }
+        for (const int id : {75, 76, 77, 78, 79, 80}) next.materials[id].finish = Finish::Curved;
+        for (const int id : {92, 93, 97, 98, 105, 106, 107, 108}) next.materials[id].finish = Finish::Steel;
+        for (const int id : {4, 36, 37, 39, 88}) next.materials[id].finish = Finish::Glass;
+        for (const int id : {25, 32}) next.materials[id].finish = Finish::Steel;
+        for (const int id : {90, 91}) next.materials[id].finish = Finish::Paint;
+    }
+#endif
     next.storedBytes = fileBytes;
     next.residentBytes = budget.bytes;
     next.peakBytes = budget.peak;

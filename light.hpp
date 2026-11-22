@@ -22,6 +22,9 @@ struct GroundPatch {
 struct SurfaceLight {
     Vec3 lift, beam;
     float fill;
+#ifndef ESP_PLATFORM
+    Vec3 local{};
+#endif
 
     uint8_t level(Vec3 normal, unsigned scale) const;
 };
@@ -34,7 +37,7 @@ public:
     static constexpr uint16_t noPatch = 0xffff;
 
     void bake(const Assets& assets) { bake(assets, assets); }
-    void bake(const Assets& assets, const ArenaGeometry& geometry);
+    void bake(const Assets& assets, const ArenaGeometry& geometry, bool weatherSurfaces = false);
 
     // Express the arena's lighting in the moving mesh's coordinate space.
     SurfaceLight moving(Vec3 sunDir, Vec3 upDir) const {
@@ -63,12 +66,23 @@ public:
     float cellSize() const { return cell_; }
     bool mapped() const { return !map_.empty(); }
     uint64_t bytes() const;
+#ifndef ESP_PLATFORM
+    struct Gain { uint16_t r, g, b; };
+    std::array<Gain, 256> diffuse{};
+    uint16_t reflection = 0;
+    Vec3 localBeam(Vec3 position) const;
+#endif
 
     std::vector<FaceLight> faces;
     std::vector<GroundPatch> patches;
     Vec3 sun;
 
 private:
+#ifndef ESP_PLATFORM
+    // Incident light from visible fixtures at standing height, on a quarter-size grid.
+    struct Probe { int8_t x, y, z; };
+    std::vector<Probe> probes_;
+#endif
     std::vector<uint8_t> map_;
     int offsets_[levels]{};
     Vec3 movingCoefficients_{};

@@ -15,6 +15,9 @@
 #include <functional>
 #include <initializer_list>
 #include <utility>
+#ifndef ESP_PLATFORM
+#include <zlib.h>
+#endif
 
 namespace fod {
 namespace {
@@ -57,7 +60,7 @@ enum Surface {
     FirTips, PineBark, AspenBark, AspenBarkShade, AspenGold, AspenOchre, AspenAmber,
     AlpineScree, ScoutDeck, ScoutPanel, ScoutCopper, ScoutPearl, ScoutPurple, ScoutWindow,
     CargoDeck, CargoInset, CargoFrame, CargoCeramic, CargoAmber, CargoTeal,
-    TimberDuff, TimberTrack, TimberGranite, TimberBark, TimberNeedles, TimberTips, TimberShade, SurfaceCount
+    TimberDuff, TimberTrack, TimberGranite, TimberBark, NeedleBough, AspenBough, DistantFir, SurfaceCount
 };
 
 constexpr std::array<uint16_t, SurfaceCount> colors{
@@ -88,7 +91,7 @@ constexpr std::array<uint16_t, SurfaceCount> colors{
     rgb(78, 103, 107), rgb(54, 93, 104), rgb(168, 111, 70), rgb(208, 207, 173),
     rgb(255, 191, 95), rgb(83, 204, 196),
     rgb(103, 99, 70), rgb(149, 128, 100), rgb(119, 120, 113), rgb(107, 83, 61),
-    rgb(65, 95, 73), rgb(104, 130, 91), rgb(44, 68, 57),
+    rgb(77, 110, 80), rgb(174, 141, 63), rgb(67, 92, 75),
 };
 
 // Warm Colorado dusk alpenglow tinting applied to exterior materials in Invasion mode.
@@ -112,6 +115,84 @@ int tileNoise(int x, int y, int size, int spacing) {
     const int right = (i + 1) % count, below = (j + 1) % count;
     return mix(mix(grain(i, j), grain(right, j), u), mix(grain(i, below), grain(right, below), u), v);
 }
+
+#ifndef ESP_PLATFORM
+// Paint the silhouette as well as its color. Zero is open air in these three tiles.
+Texture foliageTile(Surface surface) {
+    constexpr int size = 128;
+    Texture tile{size, size, std::vector<uint16_t>(size * size)};
+    const auto stroke = [&](float ax, float ay, float bx, float by, float radius, uint16_t color) {
+        const float dx = bx - ax, dy = by - ay;
+        const float inverse = 1.f / std::max(.001f, dx * dx + dy * dy);
+        const int left = std::max(0, int(std::min(ax, bx) - radius));
+        const int top = std::max(0, int(std::min(ay, by) - radius));
+        for (int y = top; y < size && y <= std::max(ay, by) + radius; ++y) {
+            for (int x = left; x < size && x <= std::max(ax, bx) + radius; ++x) {
+                const float t = std::clamp(((x - ax) * dx + (y - ay) * dy) * inverse, 0.f, 1.f);
+                const float u = x - ax - t * dx, v = y - ay - t * dy;
+                if (u * u + v * v < radius * radius) tile.pixels[y * size + x] = color;
+            }
+        }
+    };
+    if (surface == DistantFir) {
+        stroke(64, 125, 62, 5, 1.8f, rgb(68, 62, 47));
+        for (int tier = 0; tier < 38; ++tier) for (int side : {-1, 1}) {
+            const float t = tier / 38.f;
+            const float y = 4 + 91 * t + grain(tier, side) * .22f;
+            const float span = 3 + 53 * std::pow(t, .76f) * (.70f + .023f * grain(tier, side + 5));
+            const float end = 63 + side * span, drop = 2 + span * .24f;
+            for (int twig = 0; twig < 15; ++twig) {
+                const float u = twig / 15.f, x = 63 + side * span * u;
+                const float shade = 2 * grain(tier + twig, side) + 12 * u;
+                stroke(x, y + drop * u, x + (end - x) * .5f, y + drop * u + 6 + grain(twig, tier) * .34f,
+                       1.8f, rgb(40 + shade, 62 + shade, 51 + shade * .8f));
+            }
+        }
+        return tile;
+    }
+    const bool aspen = surface == AspenBough;
+    stroke(2, 64, 124, 59, 1.5f, rgb(82, 73, 48));
+    for (int row = 0; row < 26; ++row) for (int side : {-1, 1}) {
+        const float t = row / 26.f, ax = 2 + 110 * t, ay = 64 - 5 * t;
+        const float span = (17 + 39 * std::sin(pi * std::pow(t, .67f))) * (.78f + .015f * grain(row, side));
+        const float bx = ax + 6 + 26 * (1 - t), by = ay + side * span * (1 - .4f * t);
+        stroke(ax, ay, bx, by, 1.3f, rgb(67, 81, 52));
+        for (int k = 0; k < 11; ++k) {
+            const float along = (k + .5f) / 11, x = ax + (bx - ax) * along, y = ay + (by - ay) * along;
+            const int shade = 2 * grain(row + 83 * side, k) + int(16 * along);
+            const float fan = (k & 1 ? 1.f : -1.f) * (4 + grain(row, k) * .44f);
+            if (aspen) {
+                stroke(x, y, x + 3.5f, y + fan * .46f, 2.8f, rgb(142 + shade, 109 + shade, 40 + shade / 2));
+            } else {
+                stroke(x, y, x + 4 + grain(k, row) * .48f, y + fan, 1.25f,
+                       rgb(40 + shade, 66 + shade, 46 + shade * .7f));
+            }
+        }
+    }
+    return tile;
+}
+
+constexpr Surface modelSurfaces[]{HeloOlive, HeloPanel, AlienHull, AlienTrim, AlienSkin, AlienSinew, RayMetal};
+
+uint16_t modelPigment(Surface surface, uint16_t color, int x, int y) {
+    const int broad = tileNoise(x, y, 64, 16) - 7;
+    int tone = broad + int(grain(x, y)) / 4 - 2;
+    if (surface == AlienSkin || surface == AlienSinew) {
+        const int row = (y + broad / 2 + 64) & 7;
+        const int scale = (x + (y / 8) * 4 + broad + 64) & 7;
+        const int rim = std::abs(scale - 4) / 2;
+        tone += surface == AlienSkin ? (row == rim ? -13 : row == rim + 1 ? 9 : 0)
+                                     : ((x + y / 2 + broad + 64) % 8 < 2 ? -11 : 4);
+    } else {
+        const int joint = (x + 32 * (y / 32)) & 63;
+        const int row = y & 31;
+        if (joint == 0 || row == 0) tone -= 21;
+        else if (joint == 1 || row == 1) tone += 10;
+        else if (row == 3 && (x & 15) == 5) tone += 24;
+    }
+    return duskTint(color, tone, tone, tone + broad / 2);
+}
+#endif
 
 uint16_t masonry(int x, int y, int r, int g, int b) {
     const int row = y / 8, course = (x + row % 2 * 8) % 64;
@@ -284,7 +365,13 @@ public:
     }
 
     bool isDusk() const { return dusk; }
-    bool desktopDetail() const { return detailed; }
+    bool desktopDetail() const {
+#ifdef ESP_PLATFORM
+        return false;
+#else
+        return detailed;
+#endif
+    }
     const ArenaGeometry& geometry() const { return *map; }
     const Assets& data() const { return assets; }
     uint16_t surfaceMat(Surface s) const { return uint16_t(firstMaterial + s); }
@@ -360,13 +447,18 @@ public:
             const float a = nextRand() * 2.f * pi;
             const float leanA = a + (nextRand() - 0.5f) * 1.4f;
             const float dist = nextRand() * 0.18f;
-            const float halfW = 0.045f + nextRand() * 0.032f;
+            const float halfW = (0.045f + nextRand() * 0.032f) * (detailed ? .24f : 1.f);
             const float h = 0.22f + nextRand() * 0.26f;
             const float lean = 0.06f + nextRand() * 0.14f;
             const Vec3 base = at + Vec3{std::cos(a) * dist, 0.f, std::sin(a) * dist};
             const Vec3 side{std::cos(a + pi * 0.5f) * halfW, 0.f, std::sin(a + pi * 0.5f) * halfW};
             const Vec3 tip = base + Vec3{std::cos(leanA) * lean, h, std::sin(leanA) * lean};
-            face({base - side, base + side, tip}, shades[(seed >> 24) % 3]);
+            const Surface blade = shades[(seed >> 24) % 3];
+            if (detailed && (i & 1)) {
+                const Vec3 knee = base + (tip - base) * .59f + Vec3{0, h * .12f, 0};
+                quad({base - side, base + side, knee + side * .6f, knee - side * .6f}, blade);
+                face({knee - side * .6f, knee + side * .6f, tip}, blade);
+            } else face({base - side, base + side, tip}, blade);
         }
     }
 
@@ -509,7 +601,11 @@ public:
                 const Triangle render{vertexRemap[t.a], vertexRemap[t.b], vertexRemap[t.c], t.material, t.glass};
                 mesh.triangles[i] = render;
                 for (const auto index : {render.a, render.b, render.c}) visual.bounds.include(mesh.position(index));
-                if (t.a < shotVertexCount) {
+                if (t.a < shotVertexCount
+#ifndef ESP_PLATFORM
+                    && assets.materials[t.material].finish != Finish::Foliage
+#endif
+                ) {
                     const std::array indices{shotRemap[t.a], shotRemap[t.b], shotRemap[t.c]};
                     if (!shot.count) shot.bounds = {map->shotVertices[indices[0]], map->shotVertices[indices[0]]};
                     for (const auto index : indices) shot.bounds.include(map->shotVertices[index]);
@@ -615,7 +711,7 @@ private:
             const bool twoSided = i == Glass || i == Ceiling || i == AlienTooth || i == AlienMaw ||
                                   i == ScorchEdge || i == PineBark ||
                                   i == GrassBladeDark || i == GrassBladeMid || i == GrassBladeGold || i == ScoutWindow ||
-                                  i == TimberNeedles || i == TimberTips || i == TimberShade;
+                                  i >= NeedleBough || (detailed && i == YoungLeaf);
             const bool glow = i == Amber || i == AlienGlow || i == AlienCore || i == CabinLit ||
                               i == RayCore || i == RayOvercharge || i == ScoutPurple || i == CargoAmber || i == CargoTeal;
             uint16_t baseColor = colors[i];
@@ -638,25 +734,107 @@ private:
             }
             assets.materials.push_back({baseColor, -1, uint8_t(i == ScoutWindow ? 27 : i == Glass ? 82 : i == ScorchEdge ? 104 : 255),
                                         twoSided, glow});
+#ifndef ESP_PLATFORM
+            auto& finish = assets.materials.back().finish;
+            switch (i) {
+                case Pavers: case Asphalt: case TimberTrack: finish = Finish::Damp; break;
+                case Stucco: case GardenWall: case Brick: case CabinCedar: finish = Finish::Weathered; break;
+                case Steel: case Iron: case Brass: case RayMetal: case RayCoil: case ScoutCopper:
+                case CargoFrame: case AlienTrim: finish = Finish::Steel; break;
+                case WreckGlass: case Glass: case CabinGlass: case HeloGlass: case CarGlass:
+                case ScoutWindow: case StainedGlass: finish = Finish::Glass; break;
+                case AlienHull: case HeloOlive: case HeloPanel: case WagonPaint: case ScoutPearl:
+                case CargoCeramic: case Marble: case Tile: case ScoutPanel: finish = Finish::Paint; break;
+                case AlienSkin: case AlienSinew: case CivSkin: case CivTop: case CivFabric: finish = Finish::Curved; break;
+                case NeedleBough: case AspenBough: case DistantFir: finish = Finish::Foliage; break;
+                default: break;
+            }
+#endif
         }
     }
+
+#ifndef ESP_PLATFORM
+    void outdoorSurfaces() {
+        static constexpr uint8_t packed[]{
+#include "desktop_surfaces.inc"
+        };
+        constexpr size_t side = 128, area = side * side;
+        std::vector<uint8_t> raw(4 * area * 2);
+        uLongf bytes = raw.size();
+        if (uncompress(raw.data(), &bytes, packed, sizeof(packed)) != Z_OK || bytes != raw.size()) return;
+        // Reuse the grain of the same clapboards under each house paint colour.
+        struct Swatch { Surface surface; int tile; float repeat; int red, green, blue; };
+        constexpr Swatch swatches[]{
+            {Grass, 0, .64f, -11, 15, -1}, {Meadow, 0, .58f, -5, 9, 1},
+            {ForestSlope, 0, .55f, -19, -3, -5}, {Asphalt, 1, 1.25f, -2, 7, 13},
+            {TimberDuff, 0, .51f, -9, -6, -2}, {Soil, 1, 1.1f, -55, -58, -58},
+            {Gravel, 1, .92f, 0, 1, 1}, {TimberTrack, 1, .76f, -12, -10, -12},
+            {Roof, 3, .75f, -8, -6, -3}, {CabinCedar, 2, .69f, 13, -4, -9},
+            {CabinGreen, 2, .69f, -10, 25, 11}, {CabinCream, 2, .69f, 68, 69, 64},
+            {CabinSlate, 2, .69f, -29, 1, 21}
+        };
+        const auto pigment = [&](int tile, int x, int y) {
+            const size_t offset = 2 * (area * tile + (y & 127) * side + (x & 127));
+            const uint16_t c = raw[offset] | (uint16_t(raw[offset + 1]) << 8);
+            return Vec3{float((c >> 11) * 255 / 31), float(((c >> 5) & 63) * 255 / 63), float((c & 31) * 255 / 31)};
+        };
+        for (const auto& swatch : swatches) {
+            const bool terrain = swatch.surface == Meadow || swatch.surface == TimberDuff;
+            const int size = terrain ? 256 : side;
+            Texture tile{size, size, {}};
+            tile.pixels.reserve(size * size);
+            for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) {
+                Vec3 c = pigment(swatch.tile, x, y);
+                if (swatch.surface == Asphalt) c *= .46f;
+                if (terrain) {
+                    const int patch = 2 * tileNoise(x, y, size, 64) + tileNoise(x, y, size, 16);
+                    const bool woods = swatch.surface == TimberDuff;
+                    const float exposed = std::clamp((patch - (woods ? 16 : 23)) * .053f, 0.f, .86f);
+                    const Vec3 earth = pigment(1, x + 39, y + 17) * (woods ? .73f : .83f);
+                    c += (earth - c) * exposed;
+                    c += Vec3{.64f, -.32f, -.2f} * (patch - 17.f);
+                }
+                tile.pixels.push_back(rgb(std::clamp(int(c.x) + swatch.red, 0, 255),
+                                          std::clamp(int(c.y) + swatch.green, 0, 255),
+                                          std::clamp(int(c.z) + swatch.blue, 0, 255)));
+            }
+            auto& index = assets.materials[surfaceMat(swatch.surface)].texture;
+            if (index < 0) {
+                index = int16_t(assets.textures.size());
+                assets.textures.push_back(std::move(tile));
+            } else assets.textures[index] = std::move(tile);
+            repeats[swatch.surface] = swatch.repeat * (float(side) / size);
+        }
+    }
+#endif
 
     void buildTextures() {
 #ifndef ESP_PLATFORM
         if (detailed) {
             constexpr int size = 256;
-            texture(TimberDuff, size, .22f, [](int x, int y) {
-                const int soil = 5 * tileNoise(x, y, size, 64) + 3 * tileNoise(x, y, size, 16);
-                const int leaf = (x + 3 * y) % 17 < 2 && grain(x / 8, y / 8) > 8 ? 13 : 0;
-                const int dark = (tileNoise(x, y, size, 8) + grain(x, y)) / 2;
-                return rgb(65 + soil * 2 / 3 + leaf - dark, 73 + soil / 2 + leaf - dark,
-                           46 + soil / 3 + leaf * 2 / 3 - dark / 2);
+            for (auto surface : {NeedleBough, AspenBough, DistantFir}) {
+                assets.materials[surfaceMat(surface)].texture = int16_t(assets.textures.size());
+                assets.textures.push_back(foliageTile(surface));
+            }
+            for (auto surface : modelSurfaces) {
+                const auto color = assets.materials[firstMaterial + surface].color;
+                texture(surface, 64, .68f, [=](int x, int y) { return modelPigment(surface, color, x, y); });
+            }
+            texture(CabinLit, 64, 1.f, [](int up, int across) {
+                const float x = (across + .5f) / 64.f, y = (up + .5f) / 64.f;
+                const float dx = (x - .63f) * 2.2f, dy = (y - .46f) * 1.6f;
+                const float glow = std::max(0.f, 1.f - dx * dx - dy * dy);
+                const float edge = std::min(x, 1.f - x);
+                const int curtain = edge < .19f ? 23 + int(13 * std::cos(1.2f * across)) : 0;
+                const int sill = y < .13f + .06f * x ? 27 : 0;
+                return rgb(int(115 + 96 * glow) - curtain - sill, int(82 + 65 * glow) - curtain - sill,
+                           int(61 + 33 * glow) - curtain / 2 - sill / 2);
             });
-            texture(TimberTrack, size, .37f, [](int x, int y) {
-                const int grade = 3 * tileNoise(x, y, size, 32) + tileNoise(x, y, size, 8);
-                const int stones = grain(x, y) + 2 * tileNoise(x, y, size, 4);
-                const int grit = stones < 13 ? -15 : stones > 34 ? 15 : 0;
-                return rgb(96 + grade * 2 / 3 + grit, 84 + grade / 2 + grit, 64 + grade / 2 + grit);
+            texture(HeloGlass, 64, 1.f, [](int x, int y) {
+                const int ridge = 24 + tileNoise(x, 0, 64, 16);
+                const int sky = std::clamp(3 * (y - ridge), 0, 42);
+                const int cloud = tileNoise(x, y, 64, 16);
+                return rgb(37 + sky + cloud, 56 + sky + cloud, 65 + sky + cloud);
             });
             texture(TimberGranite, size, .27f, [](int x, int y) {
                 const int drift = tileNoise(x, y, size, 32);
@@ -672,15 +850,6 @@ private:
                 const int shade = int(grain(x, y)) + tileNoise(x, y, 64, 8) + rift;
                 return rgb(78 + shade, 59 + shade, 45 + shade * 2 / 3);
             });
-            for (const auto foliage : {TimberNeedles, TimberTips, TimberShade}) {
-                texture(foliage, 128, .68f, [foliage](int x, int y) {
-                    const int drift = tileNoise(x, y, 128, 32);
-                    const int needles = int(grain(x, y)) - 8 + 2 * (tileNoise(x, y, 128, 8) - 7);
-                    const int shoot = (x + 3 * y + drift * 2) % 19 < 3 ? 13 : 0;
-                    const int relief = (drift - 6) + needles + shoot;
-                    return duskTint(colors[foliage], relief, relief + 5, relief / 2);
-                });
-            }
         }
 #endif
         if (dusk) {
@@ -726,14 +895,16 @@ private:
             return rgb(58 + soil * 2 + leaves + blades, 71 + (15 - soil) + leaves * 2 + blades,
                        37 + soil + leaves + blades / 2);
         });
-        texture(Pavers, 64, .39f, [](int x, int y) {
+        texture(Pavers, 64, .39f, [this](int x, int y) {
             const int course = y / 8, stone = (x + course % 2 * 8) % 16;
             const int edge = std::min(stone, y % 8);
             const int grit = int(grain(x, y)) / 2;
             if (edge == 0) return rgb(95 + grit, 89 + grit, 78 + grit);
             const int tint = int(grain((x + course % 2 * 8) / 16, course)) * 2 - 9;
             const int bevel = edge == 1 ? 8 : y % 8 == 7 ? -9 : 0;
-            return rgb(139 + tint + grit + bevel, 126 + tint + grit + bevel, 107 + tint + grit + bevel);
+            const int damp = detailed ? 3 * std::max(0, 11 - tileNoise(x, y, 64, 16)) : 0;
+            return rgb(139 + tint + grit + bevel - damp, 126 + tint + grit + bevel - damp * 2 / 3,
+                       107 + tint + grit + bevel - damp / 4);
         });
         texture(Stucco, 64, .36f, [](int x, int y) { return masonry(x, y, 177, 162, 131); });
         texture(GardenWall, 64, .34f, [](int x, int y) { return masonry(x, y, 125, 124, 105); });
@@ -744,7 +915,24 @@ private:
             const int seam = y % 8 == 0 || tile % 8 == 0 ? -24 : y % 8 == 1 ? 10 : -(y % 8);
             return rgb(73 + grainValue + seam, 83 + grainValue + seam, 93 + grainValue + seam);
         });
-        texture(Hedge, 32, .85f, [](int x, int y) {
+        texture(Hedge, detailed ? 128 : 32, .85f, [this](int x, int y) {
+#ifndef ESP_PLATFORM
+            if (detailed) {
+                // Overlapping leaf blades in a seamless tile. Each blade has a sunlit
+                // fold and a shaded half. The grain underneath shows through the gaps.
+                const int canopy = tileNoise(x, y, 128, 32);
+                int leaf = -12;
+                for (int j = -1; j <= 1; ++j) for (int i = -1; i <= 1; ++i) {
+                    const int cx = x / 8 + i, cy = y / 8 + j;
+                    const int seed = int(grain(cx & 15, cy & 15));
+                    const int dx = x - 8 * cx - (seed & 7), dy = y - 8 * cy - (seed >> 1);
+                    const int along = dx + (seed & 1 ? dy : -dy), across = 2 * dx - along;
+                    if (std::abs(along) + 2 * std::abs(across) < 12)
+                        leaf = std::max(leaf, seed + (across < 0 ? 15 : 1) - std::abs(along) / 2);
+                }
+                return rgb(39 + canopy + leaf, 62 + 2 * canopy + leaf, 36 + canopy + leaf / 2);
+            }
+#endif
             const auto value = grain(x / 2, y / 2) * 2 + grain(x, y) / 3;
             return rgb(47 + value, 72 + value, 33 + value / 2);
         });
@@ -903,6 +1091,9 @@ private:
             const bool vein = ((x + y * 2 + (y / 4) * 5) % 21) < 2;
             return rgb(212 + fleck - 20 * vein, 200 + fleck - 17 * vein, 176 + fleck - 14 * vein);
         });
+#ifndef ESP_PLATFORM
+        if (detailed) outdoorSurfaces();
+#endif
     }
 
     template<typename Sample>
@@ -919,7 +1110,7 @@ private:
             for (int x = 0; x < size; ++x) {
                 uint16_t px = sample(x, y);
                 if (warmExterior) {
-                    if (material == CabinGlass) px = duskTint(px, 78, -8, -68, 96);
+                    if (material == CabinGlass) px = detailed ? duskTint(px, 12, -6, -9, 85) : duskTint(px, 78, -8, -68, 96);
                     else if (material == MountainRock) px = duskTint(px, 28, -10, -24, 92);
                     else if (material == Grass || material == Meadow || material == Hedge) px = duskTint(px, 20, -8, -16, 86);
                     else px = duskTint(px, 20, -4, -20, 92);
@@ -945,6 +1136,16 @@ private:
         } else {
             const auto normal = cross(points[1] - points[0], points[2] - points[0]);
             const auto repeat = repeats[surface];
+#ifndef ESP_PLATFORM
+            if (detailed && surface == Roof && normal.x * normal.x + normal.z * normal.z > .00001f) {
+                // Run shingle courses along the eave, at their real width on both steep and shallow pitches.
+                const auto across = normalized(Vec3{normal.z, 0, -normal.x});
+                auto downslope = normalized(cross(normal, across));
+                if (downslope.y > 0) downslope = downslope * -1.f;
+                for (auto p : points) mesh.vertices.push_back({p, dot(p, across) * repeat, dot(p, downslope) * repeat});
+                return first;
+            }
+#endif
             const bool flat = std::abs(normal.y) >= std::max(std::abs(normal.x), std::abs(normal.z));
             const bool runsEast = flat || std::abs(normal.z) >= std::abs(normal.x);
             for (const auto p : points) mesh.vertices.push_back({p, (runsEast ? p.x : p.z) * repeat,
@@ -958,8 +1159,11 @@ public:
         const uint16_t material = uint16_t(assets.materials.size());
         const auto slot = int16_t(assets.textures.size());
         assets.materials.push_back({rgb(255, 255, 255), slot, 255, false});
-        // The rear range rises above the valley haze but still recedes into the sky.
-        assets.materials.push_back({rgb(255, 255, 255), slot, 255, false, false, 1});
+        // Keep the compact skyline legible. Desktop ridges take the full distance haze.
+        assets.materials.push_back({rgb(255, 255, 255), slot, 255, false, false, uint8_t(detailed ? 0 : 1)});
+#ifndef ESP_PLATFORM
+        if (detailed) assets.materials[material].finish = assets.materials[material + 1].finish = Finish::Ridge;
+#endif
         assets.textures.push_back(std::move(texture));
         return {material, uint16_t(material + 1)};
     }
@@ -1327,6 +1531,11 @@ void exteriorDetails(Builder& b) {
     }
     b.box({304, 388.5f, 432, 396.5f}, 3.22f, 3.47f, Ivory);
     b.box({302, 24.6f, 434, 31}, 3.22f, 3.42f, Ivory);
+    if (b.desktopDetail()) {
+        // Sample the open sky across each doorway with the existing static light bake.
+        for (const float y : {house.top + 6.f, house.bottom - 6.f})
+            for (const float x : {333.f, 403.f}) b.lamp(x, y, 2.38f, 7.f, .76f);
+    }
     b.box({295, 17, 441, 30}, 3.37f, 3.53f, Roof);
     lantern(b, 299, 394.8f, 2.31f);
     lantern(b, 437, 394.8f, 2.31f);
@@ -1376,17 +1585,89 @@ Vec3 mix(Vec3 a, Vec3 b, float t) { return a + (b - a) * t; }
 
 Vec3 radial(float angle) { return {std::cos(angle), 0, std::sin(angle)}; }
 
-void treeTrunk(Builder& b, Vec3 base, Vec3 upper, float width, float turn, Surface bark, Surface shade) {
+void treeTrunk(Builder& b, Vec3 base, Vec3 upper, float width, float turn, Surface bark, Surface shade, float taper = .51f) {
     constexpr int sides = 5;
     for (int i = 0; i < sides; ++i) {
         const Vec3 left = radial(turn + i * (2 * pi / sides));
         const Vec3 right = radial(turn + (i + 1) * (2 * pi / sides));
         b.quad({base + right * width, base + left * width,
-                upper + left * (width * .51f), upper + right * (width * .51f)}, i % 3 ? bark : shade);
+                upper + left * (width * taper), upper + right * (width * taper)}, i % 3 ? bark : shade);
     }
 }
 
+#ifndef ESP_PLATFORM
+void desktopTree(Builder& b, Vec3 base, float height, bool aspen, bool distant = false) {
+    const int seed = int(base.x * 81.f + base.z * 147.f);
+    const float turn = grain(seed, 82) * .42f;
+    const Vec3 up{0, 1, 0};
+    const Vec3 lean = radial(turn + 1.4f) * (height * (.018f + .003f * grain(seed, 83)));
+    const auto stem = [&](float t) { return base + lean * t * t + up * (height * t); };
+    if (distant) {
+        // Crossed crowns have parallax along the ridge and a cut-out skyline from every azimuth.
+        const float radius = height * (.21f + .006f * grain(seed, 92));
+        for (int i = 0; i < 3; ++i) {
+            const Vec3 side = radial(turn + i * pi / 3.f) * radius;
+            b.backdropQuad({Vertex{stem(0) - side, 0, .999f}, {stem(0) + side, .999f, .999f},
+                            {stem(1) + side, .999f, 0}, {stem(1) - side, 0, 0}}, b.surfaceMat(DistantFir));
+        }
+        return;
+    }
+    const bool spruce = !aspen && grain(seed, 71) < 9;
+    const Surface bark = aspen ? AspenBark : TimberBark;
+    const float trunk = height * (aspen ? .014f : .021f);
+    treeTrunk(b, stem(0), stem(.48f), trunk, turn, bark, bark);
+    treeTrunk(b, stem(.48f), stem(1.f), trunk * .51f, turn, bark, bark, .035f);
+    const Vec3 fork = radial(turn) * (height * .14f);
+    if (aspen) treeTrunk(b, stem(.32f), stem(.80f) + fork, trunk * .59f, turn, bark, bark, .12f);
+    const auto mat = b.surfaceMat(aspen ? AspenBough : NeedleBough);
+    const auto spray = [&](Vec3 root, Vec3 tip, Vec3 side, float width, float droop) {
+        const Vec3 near = side * (.62f * width), far = side * width + up * droop;
+        b.backdropQuad({Vertex{root - near, .002f, .002f}, {tip - far, .998f, .002f},
+                        {tip + far, .998f, .998f}, {root + near, .002f, .998f}}, mat);
+    };
+    const int branches = aspen ? 21 : spruce ? 48 : 38;
+    for (int i = 0; i < branches; ++i) {
+        const float t = (i + .35f) / branches;
+        const float start = aspen ? .39f : spruce ? .15f : .27f;
+        const float level = start + (.997f - start) * t;
+        const float width = aspen ? .065f + .15f * std::sin(pi * t)
+                                  : (spruce ? .26f : .29f) * (.05f + .95f * std::pow(1 - t, .76f));
+        const float angle = turn + i * 2.39996f + .035f * grain(seed, i);
+        const Vec3 axis = radial(angle), side{axis.z, 0, -axis.x};
+        const float span = height * width * (.76f + .036f * grain(i, seed));
+        Vec3 root = stem(level);
+        if (aspen && (i & 1) && level < .80f) root += fork * ((level - .32f) / .48f);
+        const float lift = aspen ? .59f : -.30f + .019f * grain(i, 71);
+        const Vec3 elbow = root + (axis + up * lift) * (.43f * span);
+        const Vec3 tip = elbow + axis * (.60f * span) + up * (span * (aspen ? .42f : .09f - .016f * grain(seed, i + 3)));
+        if (aspen) treeTrunk(b, root, elbow, trunk * (.29f - .17f * t), angle, bark, bark, .20f);
+        else spray(root, elbow + axis * (.14f * span), side, span * .24f, span * .17f);
+        for (float wing : {-1.f, 1.f}) {
+            const float spread = (.20f + .016f * grain(i, wing < 0 ? 4 : 8)) * wing;
+            const Vec3 twig = tip + side * (span * spread) + up * (span * (.014f * grain(i, wing < 0 ? 47 : 59) - .11f));
+            const Vec3 tilt = side - axis * spread + up * (wing * (.26f + .021f * grain(i, 21)));
+            spray(elbow, twig, tilt, span * (aspen ? .42f : .29f), span * (aspen ? .25f : .16f));
+        }
+    }
+}
+
+// Low juniper grows outward from a common root. The existing needle mask keeps the gaps between shoots.
+void juniper(Builder& b, Vec3 base, float radius, int seed) {
+    for (int i = 0; i < 11; ++i) {
+        const Vec3 along = radial(seed * .47f + i * 2.39996f);
+        const float reach = radius * (.36f + .041f * grain(seed, i));
+        const Vec3 tip = base + along * reach + Vec3{0, radius * .90f - reach * .39f, 0};
+        const Vec3 side{along.z * .31f * radius, .09f * radius, -along.x * .31f * radius};
+        b.backdropQuad({Vertex{base - side * .45f, 0, 0}, {tip - side, .999f, 0},
+                        {tip + side, .999f, .999f}, {base + side * .45f, 0, .999f}}, b.surfaceMat(NeedleBough));
+    }
+}
+#endif
+
 void pine(Builder& b, Vec3 base, float height, Surface shade, bool trunk = true) {
+#ifndef ESP_PLATFORM
+    if (b.desktopDetail()) { desktopTree(b, base, height, false, !trunk); return; }
+#endif
     constexpr float skirt[]{.19f, .34f, .50f, .65f, .77f};
     constexpr float apex[]{.55f, .71f, .84f, .94f, 1.f};
     constexpr float width[]{.22f, .189f, .145f, .106f, .073f};
@@ -1431,7 +1712,7 @@ void pine(Builder& b, Vec3 base, float height, Surface shade, bool trunk = true)
                 const Vec3 tip = crown(skirtHeight + droop) + radial(t) * (spread * reach);
                 const Surface needles = (i + layer + int(grain(seed, 49))) % 5 < 2 ?
                                         (spruce ? FirTips : PineNeedles) : shade;
-                if (layer < 3) {
+                if (trunk && layer < 3) {
                     const Vec3 branch = mix(tip, peak, .31f) + Vec3{0, height * .046f, 0};
                     b.quad({tip, collar[i], peak, branch}, needles);
                     b.quad({next, tip, branch, peak}, (i + layer) % 3 ? shade : PineShade);
@@ -1447,6 +1728,9 @@ void pine(Builder& b, Vec3 base, float height, Surface shade, bool trunk = true)
 }
 
 void aspen(Builder& b, Vec3 base, float height) {
+#ifndef ESP_PLATFORM
+    if (b.desktopDetail()) { desktopTree(b, base, height, true); return; }
+#endif
     const int seed = int(base.x * 61.f) + int(base.z * 17.f);
     const float turn = grain(seed, 37) * .41f;
     const Vec3 lean{(int(grain(seed, 15)) - 7) * .028f, 0, (int(grain(seed, 18)) - 7) * .028f};
@@ -1482,70 +1766,7 @@ void aspen(Builder& b, Vec3 base, float height) {
     }
 }
 
-#ifndef ESP_PLATFORM
-// Irregular boughs break up the outline of each trail-side conifer. Keep the simpler crowns for distant groves.
-void timberConifer(Builder& b, Vec3 base, float height) {
-    const int seed = int(base.x * 81.f + base.z * 147.f);
-    const bool spruce = grain(seed, 71) < 8;
-    const bool snag = grain(seed, 72) == 0;
-    const float turn = float(grain(seed, 82)) * .42f;
-    const Vec3 lean = radial(turn + 1.4f) * (height * (.012f + .0039f * grain(seed, 83)));
-    const auto stem = [&](float lift) { return base + lean * lift * lift + Vec3{0, height * lift, 0}; };
-    const float width = height * (spruce ? .020f : .026f);
-    treeTrunk(b, base, stem(.52f), width, turn, TimberBark, TimberBark);
-    treeTrunk(b, stem(.52f), stem(snag ? .87f : .97f), width * .51f, turn, TimberBark, TimberBark);
-    const int layers = spruce ? 8 : 6;
-    for (int tier = 0; tier < layers; ++tier) {
-        const float t = float(tier) / (layers - 1);
-        const float level = .24f + t * .66f;
-        const float radius = height * (spruce ? .199f : .255f) * (1.f - .79f * t);
-        const int arms = (spruce ? 5 : 6) - (tier > layers - 3);
-        for (int i = 0; i < arms; ++i) {
-            const int salt = seed + 11 * i + tier * 97;
-            const float angle = turn + tier * 2.39996f + (2.f * pi / arms) * i + (float(grain(salt, 2)) - 7.f) * .028f;
-            const Vec3 branch = radial(angle), side{branch.z, 0, -branch.x}, up{0, 1, 0};
-            const Vec3 root = stem(level + .0036f * grain(salt, 25));
-            const float span = radius * (.67f + .04f * grain(salt, 35));
-            const float droop = span * (spruce ? .21f : .10f);
-            const Vec3 elbow = root + branch * (span * .43f) - up * (droop * .41f);
-            const Vec3 tip = root + branch * span - up * (droop * (.69f + .035f * grain(salt, 16)));
-            if (tier < 3 || snag) {
-                const Vec3 thickness{0, width * .16f, 0};
-                b.face({root + thickness, root - thickness, elbow + branch * (span * .34f)}, TimberBark);
-                b.face({root + side * (width * .13f), root - side * (width * .13f), elbow + branch * (span * .34f)}, TimberBark);
-            }
-            if (snag && grain(salt, 44) > 7) continue;
-            const Vec3 bridge = elbow + up * (span * (spruce ? .20f : .24f));
-            const float spread = span * (.20f + .006f * grain(salt, 37));
-            const Vec3 left = elbow - side * spread + branch * (span * .14f) - up * (.20f * droop);
-            const Vec3 right = elbow + side * (spread * .91f) + branch * (span * .20f);
-            b.face({left, bridge, tip}, grain(salt, 33) > 8 ? TimberTips : TimberNeedles);
-            b.face({right, tip, bridge}, TimberNeedles);
-            b.face({root - up * (width * .16f), left, tip}, TimberShade);
-            b.face({root - up * (width * .16f), tip, right}, TimberShade);
-            const Vec3 inner = root + up * (span * .12f);
-            b.face({inner, bridge, left}, TimberNeedles);
-            b.face({inner, right, bridge}, TimberNeedles);
-            // The two side shoots have gaps below them, so nearby branches read against the sky.
-            for (const float wing : {-1.f, 1.f}) {
-                const Vec3 bud = elbow + side * (wing * spread * 1.32f) + branch * (span * .33f);
-                const Vec3 notch = elbow + side * (wing * spread * .58f) + up * (span * .114f);
-                b.face({root + branch * (span * .24f), notch, bud - up * (droop * .48f)}, TimberNeedles);
-                b.face({bud - up * (droop * .48f), notch, elbow + branch * (span * .32f)},
-                       grain(salt, 54) > 7 ? TimberTips : TimberNeedles);
-            }
-        }
-    }
-    if (!snag) {
-        const Vec3 foot = stem(.82f), crown = stem(1.028f);
-        for (int i = 0; i < 5; ++i) {
-            const Vec3 a = radial(turn + i * 2.f * pi / 5.f), c = radial(turn + (i + 1) * 2.f * pi / 5.f);
-            b.face({foot + a * (height * .053f), crown, foot + c * (height * .053f)},
-                   i % 3 ? TimberNeedles : TimberTips);
-        }
-    }
-}
-#endif
+
 
 enum class HomeStyle { Cottage, AFrame, SplitLevel };
 
@@ -1573,18 +1794,62 @@ struct HomeFrame {
     }
 
     void panel(float x, float width, float low, float high, float z, Surface material) const {
-        b.quad({at(x, z, low), at(x + width, z, low), at(x + width, z, high), at(x, z, high)}, material);
+        b.quad({at(x, z, low), at(x + width, z, low), at(x + width, z, high), at(x, z, high)}, material,
+               -1, b.desktopDetail() && material == CabinLit);
     }
 
     void window(float x, float width, float low, float high, float z, Surface frame) const {
         panel(x, width, low, high, z - .022f, frame);
         panel(x + .09f, width - .18f, low + .09f, high - .09f, z - .034f, CabinGlass);
+        if (b.desktopDetail()) {
+            const auto ring = [&](float inset, float depth) {
+                return std::array{at(x + inset, z - depth, low + inset), at(x + width - inset, z - depth, low + inset),
+                                  at(x + width - inset, z - depth, high - inset), at(x + inset, z - depth, high - inset)};
+            };
+            const auto wall = ring(-.034f, .004f), edge = ring(0, .088f), pane = ring(.089f, .039f);
+            for (int i = 0; i < 4; ++i) {
+                const int j = (i + 1) % 4;
+                b.quad({wall[i], wall[j], edge[j], edge[i]}, frame);
+                b.quad({edge[i], edge[j], pane[j], pane[i]}, frame);
+            }
+            box({x - .055f, z - .14f, x + width + .055f, z}, low - .044f, low + .033f, frame);
+            panel(x + .055f, width - .11f, low + (high - low) * .54f, low + (high - low) * .54f + .039f,
+                  z - .047f, frame);
+        }
+    }
+
+    void entrance(float width, float depth, float eave) const {
+        const float half = width * .5f;
+        box({-half, -depth, half, .03f}, -.30f, .17f, GardenWall);
+        box({-half - .045f, -depth - .055f, half + .045f, .03f}, .17f, .245f, Oak);
+        box({-.76f, -depth - .40f, .76f, -depth}, -.14f, .125f, Concrete);
+        const float front = -depth - .24f, rim = half + .24f;
+        const Vec3 a = at(-rim, front, eave), d = at(rim, front, eave);
+        const Vec3 peak = at(0, front, eave + .54f), end = at(0, .08f, eave + .54f);
+        b.quad({at(-rim, .08f, eave), a, peak, end}, Roof);
+        b.quad({d, at(rim, .08f, eave), end, peak}, Roof);
+        b.face({a, d, peak}, CabinCedar);
+        b.quad({a, at(-rim, .08f, eave), at(rim, .08f, eave), d}, Oak);
+        box({-rim, front, rim, front + .13f}, eave - .15f, eave + .01f, Trim);
+        for (float sign : {-1.f, 1.f}) {
+            const float x = sign * (half - .13f);
+            box({x - .14f, -depth + .015f, x + .14f, -depth + .295f}, .24f, .67f, GardenWall);
+            box({x - .075f, -depth + .08f, x + .075f, -depth + .23f}, .67f, eave, Timber);
+            box({x - .045f, -depth + .18f, x + .045f, -.07f}, .91f, .99f, Timber);
+        }
+        box({.37f, -.086f, .48f, -.035f}, .94f, 1.005f, Brass);
+        box({.79f, -.13f, .98f, -.013f}, 1.67f, 1.96f, Iron);
+        panel(.819f, .132f, 1.71f, 1.91f, -.137f, Amber);
     }
 
     void apron(Vec3 roadEdge, float x, float halfWidth, float front, float grade, Surface material) const {
         const Vec3 sill = at(x, front, grade), road = roadEdge + along * x;
         const Vec3 shoulder = along * halfWidth;
-        b.quad({road - shoulder, road + shoulder, sill + shoulder, sill - shoulder}, material);
+        if (b.desktopDetail()) {
+            const Vec3 lip = mix(road, sill, .31f) + Vec3{0, .065f, 0};
+            b.quad({road - shoulder, road + shoulder, lip + shoulder, lip - shoulder}, material);
+            b.quad({lip - shoulder, lip + shoulder, sill + shoulder, sill - shoulder}, material);
+        } else b.quad({road - shoulder, road + shoulder, sill + shoulder, sill - shoulder}, material);
     }
 };
 
@@ -1610,6 +1875,11 @@ void cabin(const HomeFrame& frame, const Homesite& plot) {
     const auto peakLeft = (backLeft + frontLeft) * .5f + gable, peakRight = (frontRight + backRight) * .5f + gable;
     b.quad({backLeft, peakLeft, peakRight, backRight}, Roof);
     b.quad({peakLeft, frontLeft, frontRight, peakRight}, Roof);
+    if (b.desktopDetail()) {
+        const Vec3 drop{0, .14f, 0};
+        b.quad({backRight - drop, peakRight - drop, peakLeft - drop, backLeft - drop}, Timber);
+        b.quad({peakRight - drop, frontRight - drop, frontLeft - drop, peakLeft - drop}, Timber);
+    }
     b.face({gableWall[0], gableWall[1], (gableWall[0] + gableWall[1]) * .5f + gable}, plot.siding);
     b.face({gableWall[2], gableWall[3], (gableWall[2] + gableWall[3]) * .5f + gable}, plot.siding);
     const std::array roofline{backLeft, peakLeft, frontLeft, frontRight, peakRight, backRight};
@@ -1650,7 +1920,16 @@ void cabin(const HomeFrame& frame, const Homesite& plot) {
         sideWindow(.022f, 1.1f, 2.62f, .83f, 1.96f, Ivory);
         sideWindow(.035f, 1.2f, 2.52f, .93f, 1.86f, CabinGlass);
     }
-    if (plot.frontGable) {
+    if (b.desktopDetail()) {
+        frame.entrance(plot.frontGable ? 3.9f : 2.55f, plot.frontGable ? 1.65f : 1.20f, 2.34f);
+        if (plot.frontGable) {
+            const float vent = plot.eaves + .19f;
+            frame.box({-.42f, -.065f, .42f, .01f}, vent, vent + .49f, Trim);
+            for (int i = 0; i < 4; ++i)
+                frame.box({-.35f, -.093f, .35f, -.061f}, vent + .08f + .10f * i, vent + .124f + .10f * i, Timber);
+        }
+        frame.box({-h - .04f, -.04f, h + .04f, .02f}, -.22f, .13f, GardenWall);
+    } else if (plot.frontGable) {
         b.box(corners(-2.18f, -1.05f, 2.18f, .005f, -.40f), corners(-2.18f, -1.05f, 2.18f, .005f, .07f), Timber);
         b.quad({at(-2.2f, -.01f, 2.63f), at(2.2f, -.01f, 2.63f),
                 at(2.2f, -1.35f, 2.23f), at(-2.2f, -1.35f, 2.23f)}, Roof);
@@ -1669,6 +1948,11 @@ void aFrame(const HomeFrame& frame, const Homesite& plot) {
     const Vec3 peak = at(0, -.45f, plot.ridge), end = at(0, plot.depth + .4f, plot.ridge);
     b.quad({at(-h - .27f, plot.depth + .4f, .32f), left, peak, end}, Roof);
     b.quad({right, at(h + .27f, plot.depth + .4f, .32f), end, peak}, Roof);
+    if (b.desktopDetail()) {
+        const Vec3 drop{0, .17f, 0};
+        b.quad({end - drop, peak - drop, left - drop, at(-h - .27f, plot.depth + .4f, .32f) - drop}, Timber);
+        b.quad({peak - drop, end - drop, at(h + .27f, plot.depth + .4f, .32f) - drop, right - drop}, Timber);
+    }
     b.face({at(-h, 0, .32f), at(h, 0, .32f), at(0, 0, plot.ridge)}, plot.siding);
     b.face({at(h, plot.depth, .32f), at(-h, plot.depth, .32f), at(0, plot.depth, plot.ridge)}, plot.siding);
     const Vec3 trim{0, .20f, 0};
@@ -1684,8 +1968,34 @@ void aFrame(const HomeFrame& frame, const Homesite& plot) {
     frame.window(-.46f, .92f, 1.28f, 2.04f, -.062f, DarkWood);
     frame.box({-h + .25f, -1.67f, h - .25f, 0}, -.03f, .4f, Timber);
     frame.box({-1.2f, -2.02f, 1.2f, -1.66f}, -.41f, .18f, MonumentStone);
-    frame.box({h - .4f, 2.4f, h + .43f, 3.3f}, -.7f, 4.35f, GardenWall);
-    frame.box({h - .48f, 2.32f, h + .52f, 3.38f}, 4.31f, 4.49f, Trim);
+    const float chimney = b.desktopDetail() ? h * .59f : h;
+    frame.box({chimney - .4f, 2.4f, chimney + .43f, 3.3f}, -.7f, 4.35f, GardenWall);
+    frame.box({chimney - .48f, 2.32f, chimney + .52f, 3.38f}, 4.31f, 4.49f, Trim);
+    if (b.desktopDetail()) {
+        if (b.isDusk()) frame.panel(-1.45f, 1.35f, 2.94f, 4.40f, -.046f, CabinLit);
+        for (float sign : {-1.f, 1.f}) {
+            const float x = sign * (h - .46f);
+            frame.box({x - .065f, -1.57f, x + .065f, -1.44f}, .40f, 1.29f, Timber);
+            frame.box({x - .045f, -1.56f, x + .045f, -.06f}, 1.23f, 1.32f, Timber);
+            frame.box({std::min(x, sign * 1.27f), -1.57f, std::max(x, sign * 1.27f), -1.46f}, 1.23f, 1.32f, Timber);
+            frame.box({sign * 1.27f - .055f, -1.57f, sign * 1.27f + .055f, -1.46f}, .40f, 1.30f, Timber);
+        }
+        // The dormer grows out of the steep pitch and lets light into the loft.
+        // Face it away from the flue and tie its shed roof back into the main slope.
+        const HomeFrame loft{b, at(-.72f * h, plot.depth * .52f, 0), frame.outward * -1.f, frame.along};
+        loft.box({-1.0f, 0, 1.0f, 1.48f}, 2.05f, 3.58f, plot.siding);
+        auto slope = loft.corners({-1.14f, -.16f, 1.14f, 1.50f}, 3.64f);
+        slope[0].y += .66f; slope[3].y += .66f;
+        auto soffit = slope;
+        for (auto& p : soffit) p.y -= .08f;
+        for (int i = 0; i < 4; ++i) {
+            const int j = (i + 1) % 4;
+            b.quad({soffit[i], soffit[j], slope[j], slope[i]}, Timber);
+        }
+        b.quad({soffit[3], soffit[2], soffit[1], soffit[0]}, Timber);
+        b.quad(slope, Roof);
+        loft.window(-.81f, 1.62f, 2.52f, 3.41f, 0, Ivory);
+    }
 }
 
 void splitLevel(const HomeFrame& frame, const Homesite& plot) {
@@ -1724,6 +2034,19 @@ void splitLevel(const HomeFrame& frame, const Homesite& plot) {
         const float x = -h + .13f + i * (plot.width - .26f) / 12;
         frame.box({x - .033f, -1.56f, x + .033f, -1.49f}, 2.32f, 3.16f, DarkWood);
     }
+    if (b.desktopDetail()) {
+        for (float x : {-h + .24f, h - .24f})
+            frame.box({x - .10f, -1.49f, x + .10f, -1.29f}, -.12f, 2.15f, Timber);
+        frame.panel(-h + .41f + bay, bay - .14f, 2.33f, 4.17f, -.19f, DarkWood);
+        frame.window(-h + .53f + bay, bay - .38f, 2.51f, 4.00f, -.20f, DarkWood);
+        for (float side : {-1.f, 1.f}) {
+            const float wall = side > 0 ? h + .05f : -h - .22f;
+            const HomeFrame sideWall{b, frame.at(wall, plot.depth * .5f, 0),
+                                     frame.outward * side, frame.along * -side};
+            sideWall.window(-1.0f, 2.0f, 2.75f, 3.92f, 0, Ivory);
+            sideWall.panel(-.035f, .07f, 2.81f, 3.86f, -.049f, Ivory);
+        }
+    }
 }
 
 void mailbox(const HomeFrame& site, float x) {
@@ -1748,11 +2071,43 @@ void parkedPickup(const HomeFrame& frame) {
     }
 }
 
+void boulder(Builder& b, Vec3 center, float width, float height);
+
+void foundationBed(const HomeFrame& f, const Homesite& plot) {
+    const float end = plot.width * .5f - .08f;
+    const bool split = plot.style == HomeStyle::SplitLevel;
+    for (const int side : {-1, 1}) {
+        if (side < 0 && (split || plot.segment == 2)) continue; // Driveway.
+        const float start = split ? 1.25f : plot.frontGable ? 2.1f : 1.52f;
+        const float wall = plot.style == HomeStyle::AFrame ? -1.68f : -.08f;
+        const auto at = [&](float across, float forward) { return f.at(side * across, wall - forward, .047f); };
+        const std::array edge{at(start, 0), at(start + .06f, .45f), at(start + .38f, .74f),
+                              at(end - .35f, .91f), at(end + .06f, .53f), at(end + .16f, 0)};
+        for (size_t i = 2; i < edge.size(); ++i) {
+            if (side > 0) f.b.face({edge[0], edge[i - 1], edge[i]}, Soil);
+            else f.b.face({edge[0], edge[i], edge[i - 1]}, Soil);
+        }
+        for (int i = 0; i < 6; ++i) {
+            const int seed = plot.segment * 17 + side * 31 + i;
+            const float x = start + (end - start) * (i + .6f) / 6.f;
+            const Vec3 root = at(x, .30f + grain(seed, 2) * .018f);
+            f.b.grassTuft(root, uint32_t(seed));
+            if (i % 3 == 1) boulder(f.b, root, .30f + grain(seed, 4) * .016f, .14f);
+#ifndef ESP_PLATFORM
+            if (i == 2 || i == 5) juniper(f.b, root, .52f + grain(seed, 9) * .014f, seed);
+#endif
+        }
+    }
+}
+
 void home(Builder& b, const Homesite& plot, Vec3 from, Vec3 to, bool solidTown = false) {
     const Vec3 outward = acrossStreet(from, to), along{-outward.z, 0, outward.x};
     const Vec3 streetCenter = mix(from, to, plot.along);
     const HomeFrame frame{b, streetCenter + outward * plot.setback + Vec3{0, solidTown ? .02f : .54f, 0}, along, outward};
-    b.homes.push_back(frame.base);
+    // Keep invasion fires on the roof slope even when a house has a full upper storey.
+    const float roofHeight = plot.style == HomeStyle::SplitLevel ? 4.95f : plot.ridge - .53f;
+    b.homes.push_back(b.desktopDetail() ? frame.at(plot.width * .11f, plot.depth * .45f, roofHeight)
+                                         : frame.base + Vec3{0, 3.8f, 0});
     const Vec3 verge = streetCenter + outward * 2.94f + Vec3{0, .035f, 0};
     switch (plot.style) {
     case HomeStyle::AFrame:
@@ -1765,10 +2120,12 @@ void home(Builder& b, const Homesite& plot, Vec3 from, Vec3 to, bool solidTown =
         break;
     case HomeStyle::Cottage:
         cabin(frame, plot);
-        frame.apron(verge, 0, plot.frontGable ? 1.14f : .76f, plot.frontGable ? -1.045f : 0.f, .056f, Pavers);
+        frame.apron(verge, 0, plot.frontGable ? 1.14f : .76f, b.desktopDetail() ? (plot.frontGable ? -2.05f : -1.60f)
+                    : plot.frontGable ? -1.045f : 0.f, .056f, Pavers);
         break;
     }
     if (solidTown) {
+        if (b.desktopDetail()) foundationBed(frame, plot);
         // Solid footprint collision for every neighborhood home so players & aliens fight around them cleanly.
         const Vec3 center = frame.base + outward * (plot.depth * .5f);
         b.orientedCollision(center, along, plot.width * .5f + .15f, plot.depth * .5f + .15f, 0.f, 6.2f, true);
@@ -1780,9 +2137,10 @@ void home(Builder& b, const Homesite& plot, Vec3 from, Vec3 to, bool solidTown =
         mailbox({b, verge + outward * 1.35f, along, outward}, 2.35f);
     }
     if (plot.segment == 2) {
-        frame.apron(verge, -3.55f, 1.45f, -.72f, .08f, Gravel);
-        const Vec3 parking = verge + along * -3.55f + outward * .48f + Vec3{0, .085f, 0};
-        if (!solidTown || !b.placeVehicle(PropKind::Car, parking + outward * 2.15f - Vec3{0, .06f, 0},
+        const float drive = b.desktopDetail() ? -plot.width * .5f - 1.38f : -3.55f;
+        frame.apron(verge, drive, 1.45f, b.desktopDetail() ? 1.7f : -.72f, .08f, Gravel);
+        const Vec3 parking = verge + along * drive + outward * .48f + Vec3{0, .085f, 0};
+        if (!solidTown || !b.placeVehicle(PropKind::Car, parking + outward * 2.15f - Vec3{0, b.desktopDetail() ? .024f : .06f, 0},
                                          std::atan2(-outward.z, outward.x), rgb(61, 149, 153))) {
             parkedPickup({b, parking, along, outward});
             if (solidTown) {
@@ -1797,20 +2155,25 @@ void boulder(Builder& b, Vec3 center, float width, float height) {
     const int seed = int(center.x * 51.f + center.z * 77.f);
     const float turn = grain(seed, 8) * .29f;
     const Vec3 crown = center + radial(turn) * (.25f * width) + Vec3{0, height, 0};
-    std::array<Vec3, sides> base{}, ledge{};
+    std::array<Vec3, sides> base{}, ledge{}, cap{};
     for (int i = 0; i < sides; ++i) {
         const Vec3 dir = radial(turn + i * (2 * pi / sides));
         base[i] = center + dir * (width * (.43f + .019f * grain(seed, i)));
         ledge[i] = mix(base[i], crown, .20f + .024f * grain(seed + i, 18));
+        if (b.desktopDetail())
+            cap[i] = mix(crown, base[i], .29f + .014f * grain(seed + i, 32)) + Vec3{0, .24f * height, 0};
     }
     for (int i = 0; i < sides; ++i) {
         const int next = (i + 1) % sides;
         b.quad({base[next], base[i], ledge[i], ledge[next]}, b.desktopDetail() ? TimberGranite : AlpineScree);
-        b.face({ledge[next], ledge[i], crown}, b.desktopDetail() ? TimberGranite : i % 3 ? MountainRock : AlpineScree);
+        if (b.desktopDetail()) {
+            b.quad({ledge[next], ledge[i], cap[i], cap[next]}, TimberGranite);
+            b.face({cap[next], cap[i], crown}, TimberGranite);
+        } else b.face({ledge[next], ledge[i], crown}, i % 3 ? MountainRock : AlpineScree);
     }
 }
 
-void uphillLane(Builder& b, const RoadSection& west, const RoadSection& east) {
+void uphillLane(Builder& b, const RoadSection& west, const RoadSection& east, uint16_t hillside = 0, int hillBands = 1) {
     constexpr std::array center{.42f, .44f, .60f, .56f, .37f};
     static_assert(center.size() == Foothills - OutsideRoad + 1);
     constexpr std::array halfWidth{2.35f, 2.23f, 1.9f, 1.85f, 3.25f};
@@ -1827,6 +2190,18 @@ void uphillLane(Builder& b, const RoadSection& west, const RoadSection& east) {
         const Surface land = i < 3 ? Meadow : ForestSlope;
         const Surface surfaces[]{land, Gravel, i < 3 ? Asphalt : Gravel, Gravel, land};
         for (size_t j = 0; j < std::size(surfaces); ++j) {
+            if (hillside && i >= 3 && (j == 0 || j == 4)) {
+                // Carry the adjoining hill's baked texture across the cut all the way to the gravel.
+                const auto& tile = b.data().textures[b.data().materials[hillside].texture];
+                const auto flank = [&](size_t row, size_t point) {
+                    const auto p = lane[row][point], delta = lane[row][5] - lane[row][0];
+                    const float u = dot(p - lane[row][0], delta) / dot(delta, delta);
+                    const float v = float(row - (Lots - OutsideRoad)) / hillBands;
+                    return Vertex{p, (.5f + (tile.width - 1) * u) / tile.width, (.5f + (tile.height - 1) * v) / tile.height};
+                };
+                b.backdropQuad({flank(i, j), flank(i - 1, j), flank(i - 1, j + 1), flank(i, j + 1)}, hillside);
+                continue;
+            }
             b.quad({lane[i][j], lane[i - 1][j], lane[i - 1][j + 1], lane[i][j + 1]}, surfaces[j]);
         }
     }
@@ -1834,10 +2209,10 @@ void uphillLane(Builder& b, const RoadSection& west, const RoadSection& east) {
     const auto arrival = (lane.back()[2] + lane.back()[3]) * .5f;
     const auto along = normalized({east[Foothills].x - west[Foothills].x, 0, east[Foothills].z - west[Foothills].z});
     const Vec3 outward{along.z, 0, -along.x};
-    const HomeFrame overlook{b, arrival + outward * 1.75f + Vec3{0, .9f, 0}, along, outward};
+    const HomeFrame overlook{b, arrival + outward * (b.desktopDetail() ? 3.35f : 1.75f) + Vec3{0, .9f, 0}, along, outward};
     constexpr Homesite lodge{0, 0, 0, 8.95f, 5.45f, 3.42f, 6.7f, CabinCedar, true};
     cabin(overlook, lodge);
-    overlook.apron(arrival, 0, 1.35f, -1.04f, .055f, Pavers);
+    overlook.apron(arrival, 0, 1.35f, b.desktopDetail() ? -2.05f : -1.04f, .055f, Pavers);
     const Vec3 support{0, .64f, 0};
     const auto foot = lane[2][4] + along * .28f - Vec3{0, .11f, 0};
     const auto head = lane[3][4] + along * .28f - Vec3{0, .11f, 0};
@@ -1961,6 +2336,24 @@ void mountainSlope(Builder& b, const RoadSection& start, const RoadSection& end,
         }
     }
 
+#ifndef ESP_PLATFORM
+    if (b.desktopDetail()) {
+        // The high country is a continuous landform behind the road. Give the
+        // foothill, saddle and summit their own depth and carry the same crest across lot boundaries.
+        constexpr float depth[]{0, 0, 0, 5, 12, 19, 27, 35, 44, 53, 67, 83};
+        constexpr float elevation[]{0, 0, 0, 7, 11, 15, 21, 27, 21, 28, 36, 43};
+        for (int col = 0; col <= slices; ++col) for (int row = TreeLine; row < LayerCount; ++row) {
+            auto& p = slope[col][row];
+            const Vec3 radialDir = normalized({p.x, 0, p.z});
+            const float angle = std::atan2(p.z, p.x);
+            const float ridge = .51f * std::sin(3 * angle + .7f) + .32f * std::cos(5 * angle - 1.3f)
+                              + .17f * std::sin(9 * angle + .6f * row);
+            const float crag = slopeNoise(p.x * .058f, p.z * .058f) - .5f;
+            p += radialDir * (depth[row] + roughness[row] * ridge);
+            p.y = elevation[row] + roughness[row] * (1.75f * ridge + .48f * crag);
+        }
+    }
+#endif
     const auto spot = [&](size_t row, float along, float ascent) {
         const float x = along * slices;
         const int col = std::min(slices - 1, int(x));
@@ -1983,10 +2376,22 @@ void mountainSlope(Builder& b, const RoadSection& start, const RoadSection& end,
         const float distance = smoothStep((ridge - float(RidgeLine)) / (SkyRidge - RidgeLine));
         for (int x = 0; x < width; ++x) {
             const Vec3 p = spot(row, float(x) / (width - 1), ridge - row);
-            texture.pixels.push_back(mountainColor(p, distance, b.isDusk()));
+            auto pigment = mountainColor(p, distance, b.isDusk());
+            if (b.desktopDetail() && ridge < 1.35f) {
+                // Carry the lawn's broad colour into the slope. Individual blades undersample
+                // in the hillside bake and turn into stripes when the near face is magnified.
+                const int drift = int(13.f * slopeNoise(.43f * p.x, .43f * p.z)) - 6;
+                const uint16_t sod = rgb(101 + drift, 109 + drift, 61 + drift);
+                const int t = int(32 * smoothStep(ridge / 1.35f));
+                const auto lerp = [&](int a, int c) { return (a * t + c * (32 - t)) >> 5; };
+                pigment = uint16_t(lerp(pigment >> 11, sod >> 11) << 11 |
+                                   lerp((pigment >> 5) & 63, (sod >> 5) & 63) << 5 | lerp(pigment & 31, sod & 31));
+            }
+            texture.pixels.push_back(pigment);
         }
     }
     const auto [foothillMaterial, rangeMaterial] = b.mountainMaterials(std::move(texture));
+    if (lane && b.desktopDetail()) uphillLane(b, start, end, foothillMaterial, SkyRidge);
     const auto vertex = [&](int col, size_t row) {
         return Vertex{slope[col][row], (.5f + col * (float(width - 1) / slices)) / width,
                       (.5f + row * (float(height - 1) / float(SkyRidge))) / height};
@@ -2009,10 +2414,12 @@ void mountainSlope(Builder& b, const RoadSection& start, const RoadSection& end,
         }
     }
     // Groves follow the lower slopes and leave open scree chutes between them.
-    const int clusterSize = 4 + int(grain(seed, 37)) / 3;
+    const int clusterSize = b.desktopDetail() ? 8 + int(grain(seed, 37)) : 4 + int(grain(seed, 37)) / 3;
     for (int i = 0; i < clusterSize; ++i) {
-        const float t = .10f + .027f * grain(seed, 31) + .035f * i + .007f * grain(seed + i, 32);
-        const Vec3 base = spot(Foothill, t, .12f + .047f * grain(seed + i, 38));
+        const float t = b.desktopDetail() ? .07f + .026f * grain(seed, 31) + .03f * grain(seed + i, 32)
+                                         : .10f + .027f * grain(seed, 31) + .035f * i + .007f * grain(seed + i, 32);
+        const int band = b.desktopDetail() && (i % 3 == 0) ? TreeLine : Foothill;
+        const Vec3 base = spot(band, t, .12f + .047f * grain(seed + i, 38));
         const float height = 4.3f + .24f * grain(seed + i, 43);
         pine(b, base - Vec3{0, .30f, 0}, height, i % 3 ? RidgePine : PineShade, false);
     }
@@ -2056,7 +2463,27 @@ void mountainCommunity(Builder& b, bool playableTown = false) {
         constexpr std::array<Surface, Lots> bands{Meadow, Meadow, Gravel, Asphalt, Gravel, Meadow};
         for (size_t j = 0; j < bands.size(); ++j) {
             if (i == junction && j >= OutsideRoad) break;
-            b.quad({start[j + 1], start[j], end[j], end[j + 1]}, bands[j]);
+            if (b.desktopDetail() && bands[j] == Gravel) {
+                const bool inside = j == InsideVerge;
+                const int steps = std::max(2, int(length(end[j] - start[j]) / 1.15f));
+                const auto section = [&](int step) {
+                    const float t = float(step) / steps;
+                    const Vec3 roadEdge = mix(start[j + inside], end[j + inside], t);
+                    const Vec3 lawn = mix(start[j + !inside], end[j + !inside], t);
+                    const unsigned wear = grain(int(std::round(roadEdge.x * 2)), int(std::round(roadEdge.z * 2)));
+                    const float blend = .29f + .029f * wear;
+                    const Vec3 rut = mix(roadEdge, lawn, blend) - Vec3{0, .038f, 0};
+                    const Vec3 lip = mix(roadEdge, lawn, blend + .12f) + Vec3{0, .026f, 0};
+                    return inside ? std::array{lawn, lip, rut, roadEdge} : std::array{roadEdge, rut, lip, lawn};
+                };
+                auto old = section(0);
+                for (int step = 1; step <= steps; ++step) {
+                    const auto next = section(step);
+                    for (int k = 0; k < 3; ++k)
+                        b.quad({old[k + 1], old[k], next[k], next[k + 1]}, k == (inside ? 0 : 2) ? Meadow : Gravel);
+                    old = next;
+                }
+            } else b.quad({start[j + 1], start[j], end[j], end[j + 1]}, bands[j]);
         }
         if (playableTown) {
             // Natural foothill perimeter boundary along the outer lot line keeps players on the
@@ -2099,7 +2526,7 @@ void mountainCommunity(Builder& b, bool playableTown = false) {
     for (const auto& plot : plots) home(b, plot, road[plot.segment], road[(plot.segment + 1) % count], playableTown);
 
     if (playableTown) b.beginBackdrop();
-    uphillLane(b, land[junction], land[junction + 1]);
+    if (!b.desktopDetail()) uphillLane(b, land[junction], land[junction + 1]);
     for (size_t i = 0; i < count; ++i) {
         mountainSlope(b, land[i], land[(i + 1) % count], i, i == junction);
     }
@@ -2122,6 +2549,27 @@ void gardenDetails(Builder& b) {
         b.box({623.6f, gateY - .9f, 626.4f, gateY + .9f}, .91f, 1.06f, Trim);
     }
     for (const auto hedge : {rearHedge, frontHedge}) {
+#ifndef ESP_PLATFORM
+        if (b.desktopDetail()) {
+            // Short leafy shoots break up the outline and cast shade on the clipped hedge.
+            for (int i = 0; i < 34; ++i) for (int side : {-1, 1}) {
+                const int seed = int(grain(i, side));
+                const float x = hedge.left + (i + .3f + .035f * seed) * (hedge.right - hedge.left) / 34.f;
+                const float y = side < 0 ? hedge.top : hedge.bottom;
+                for (int tier = 0; tier < 2; ++tier) {
+                    const float h = tier ? 1.96f + .006f * seed : .35f + .10f * int(grain(i, side + 5));
+                    const Vec3 root = position(x, y, h);
+                    for (float spread : {-.12f, .11f}) {
+                        const Vec3 mid = root + Vec3{spread * .6f, .075f, -side * .066f};
+                        const Vec3 tip = mid + Vec3{spread, .026f + seed * .009f, -side * .061f};
+                        const Vec3 wing{.046f + .002f * seed, .012f, 0};
+                        b.quad({root, mid - wing, tip, mid + wing}, YoungLeaf);
+                    }
+                }
+            }
+            continue;
+        }
+#endif
         for (int i = 0; i < 8; ++i) {
             const float x = hedge.left + 7 + (hedge.right - hedge.left - 14) * i / 7;
             const float y = (hedge.top + hedge.bottom) * .5f;
@@ -2838,7 +3286,7 @@ void timberlineBasin(Builder& b) {
         b.orientedCollision(stone, {1, 0, 0}, .62f, .62f, stone.y - .15f, stone.y + 1.1f);
         const Vec3 stand = crest(step) - Vec3{.6f, .15f, .1f};
 #ifndef ESP_PLATFORM
-        if (b.desktopDetail()) timberConifer(b, stand, 7.f + .3f * step);
+        if (b.desktopDetail()) desktopTree(b, stand, 7.f + .3f * step, false);
         else
 #endif
             pine(b, stand, 7.f + .3f * step, RidgePine);
@@ -2918,7 +3366,7 @@ void timberlineBasin(Builder& b) {
 #ifndef ESP_PLATFORM
         if (b.desktopDetail() && std::abs(x) < extent.x + 1.f) {
             if (i % 13 == 2 && z < 21.f) aspen(b, {x, -.13f, z}, h * .80f);
-            else timberConifer(b, {x, -.13f, z}, h);
+            else desktopTree(b, {x, -.13f, z}, h, false);
         } else
 #endif
             pine(b, {x, -.13f, z}, h, RidgePine, i % 3 != 0);
@@ -2937,7 +3385,16 @@ void timberlineBasin(Builder& b) {
         const Vec3 tree{-19.f + float(grain(i, 47)) * .85f, -.11f, 48.f + i * 4.4f};
         const float height = 4.3f + .28f * grain(i, 53);
 #ifndef ESP_PLATFORM
-        if (b.desktopDetail()) timberConifer(b, tree, height);
+        if (b.desktopDetail()) {
+            desktopTree(b, tree, height, false);
+            for (int j = 0; j < 3; ++j) {
+                const int seed = i * 31 + j * 11;
+                const Vec3 p = Vec3{tree.x, .016f, tree.z} + radial(seed) * (1.3f + .18f * grain(seed, 3));
+                if (j == 1) boulder(b, p - Vec3{0, .045f, 0}, .65f + grain(seed, 8) * .042f, .30f);
+                else juniper(b, p, .64f + grain(seed, 6) * .037f, seed);
+                b.grassTuft(p + Vec3{.52f, 0, .23f}, uint32_t(seed));
+            }
+        }
         else
 #endif
             pine(b, tree, height, RidgePine);
@@ -3009,9 +3466,15 @@ void timberlineBasin(Builder& b) {
             b.backdropQuad({Vertex{left[j + 1], u0, v1}, {left[j], u0, v0}, {right[j], u1, v0}, {right[j + 1], u1, v1}},
                            j == 0 ? lowerSlope : upperSlope);
         }
-        const int count = b.desktopDetail() ? (i % 5 == 1 ? 0 : 1 + int(grain(i, 90) > 8)) : 3;
+        const int count = b.desktopDetail() ? (grain(i, 90) < 5 ? 0 : 3 + int(grain(i, 71) % 6)) : 3;
         for (int tree = 0; tree < count; ++tree) {
-            const auto at = mix(left[1], right[1], .13f + tree * .34f);
+            Vec3 at = mix(left[1], right[1], .13f + tree * .34f);
+            if (b.desktopDetail()) {
+                const float u = .06f + .058f * grain(i + 29, tree);
+                const float v = .08f + .055f * grain(i + 97, tree);
+                at = u + v <= 1.f ? left[0] + (right[0] - left[0]) * u + (left[1] - left[0]) * v
+                                  : right[1] + (left[1] - right[1]) * (1 - u) + (right[0] - right[1]) * (1 - v);
+            }
             pine(b, at - Vec3{0, .6f, 0}, 4.5f + float(grain(i, tree)) * .22f, PineShade, false);
         }
     }
@@ -4529,8 +4992,8 @@ void invasionBackdrop(Builder& b) {
     const size_t count = b.homes.size();
     for (size_t i = 0; i < count && i < 12; i += 3) {
         const Vec3 home = b.homes[i];
-        b.fire(home + Vec3{0, 3.8f, 0}, 1.55f, 2.4f);
-        b.smoke(home + Vec3{0, 4.f, 0}, 26.f, Vec3{-6.f, 0, 9.f}, 2.2f);
+        b.fire(home, 1.55f, 2.4f);
+        b.smoke(home + Vec3{0, .2f, 0}, 26.f, Vec3{-6.f, 0, 9.f}, 2.2f);
     }
     // Descending dusk valley mist banks rolling across all four town districts, streets and ridges.
     const struct { float x, y, h, width, height, dx, dz, rate; } banks[]{
@@ -4594,6 +5057,10 @@ void buildFleet(Assets& assets) {
     const uint16_t rim = material(rgb(68, 91, 112));
     const uint16_t bevel = material(rgb(129, 150, 156));
     const uint16_t beacons = material(rgb(255, 175, 116), true);
+#ifndef ESP_PLATFORM
+    assets.materials[rim].finish = Finish::Steel;
+    assets.materials[bevel].finish = Finish::Steel;
+#endif
     for (size_t i = 0; i < fleetHulls.size(); ++i) {
         const FleetHull& hull = fleetHulls[i];
         auto& craft = assets.alienFleet[i];
@@ -4603,6 +5070,10 @@ void buildFleet(Assets& assets) {
         const int panels = flagship ? 16 : i == 1 ? 12 : 14;
         const uint16_t armor = material(i == 2 ? rgb(67, 56, 89) : i == 1 ? rgb(95, 74, 74) : rgb(46, 64, 89));
         const uint16_t panel = material(i == 2 ? rgb(104, 88, 133) : i == 1 ? rgb(131, 101, 93) : rgb(81, 105, 129));
+#ifndef ESP_PLATFORM
+        assets.materials[armor].finish = Finish::Paint;
+        assets.materials[panel].finish = Finish::Paint;
+#endif
         const uint16_t channel = material(i == 2 ? rgb(165, 105, 255) : i == 1 ? rgb(255, 136, 75) : rgb(43, 178, 250), true);
         const uint16_t lamp = material(i == 2 ? rgb(225, 207, 255) : i == 1 ? rgb(255, 223, 168) : rgb(149, 252, 255), true);
         const uint16_t lens = material(i == 2 ? rgb(239, 218, 255) : rgb(209, 255, 248), true);
@@ -5013,8 +5484,8 @@ void optimizeShipBoxWorld(Assets& assets) {
 void buildBriarHouse(Assets& assets, BriarHouseMode mode, CampaignArt art) {
     const bool invasion = mode == BriarHouseMode::Invasion;
 #ifndef ESP_PLATFORM
-    const bool desktopArt = invasion && art == CampaignArt::Desktop;
-    const bool sameArt = assets.hasDesktopCampaignArt() == desktopArt;
+    const bool desktopArt = art == CampaignArt::Desktop;
+    const bool sameArt = assets.desktopScenery == desktopArt;
 #else
     (void)art;
     constexpr bool desktopArt = false, sameArt = true;
@@ -5061,6 +5532,7 @@ void buildBriarHouse(Assets& assets, BriarHouseMode mode, CampaignArt art) {
     assets.civilianMesh = {};
     assets.civilianPoses.clear();
 #ifndef ESP_PLATFORM
+    assets.desktopScenery = desktopArt;
     assets.campaignPeople = {};
     assets.alienLegs = {};
     assets.desktopScout = {};
@@ -5171,6 +5643,9 @@ void buildBriarHouse(Assets& assets, BriarHouseMode mode, CampaignArt art) {
         }
 #endif
         buildMissionUniforms(assets, briarFirstMaterial);
+#ifndef ESP_PLATFORM
+        if (desktopArt) finishCampaignModels(assets, briarFirstMaterial);
+#endif
         const auto signalMaterial = uint16_t(assets.materials.size());
         assets.materials.push_back({rgb(255, 0, 255), -1, 255, true, true, 7});
         assets.thermalUniform.assign(assets.materials.size(), signalMaterial);

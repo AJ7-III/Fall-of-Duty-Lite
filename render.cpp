@@ -5,6 +5,9 @@
 #include "light.hpp"
 #include "mission.hpp"
 #include "scout_data.hpp"
+#ifndef ESP_PLATFORM
+#include "timberline_data.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -127,11 +130,17 @@ struct Primitive {
     uint16_t patch = SceneLight::noPatch;
     uint8_t light[3]{}; // One level for each corner.
     bool mipmapped = false;
+#ifndef ESP_PLATFORM
+    uint8_t reflection = 0;
+#endif
 };
 
 struct Shade {
     uint8_t corner[3];
     uint16_t patch = SceneLight::noPatch;
+#ifndef ESP_PLATFORM
+    uint8_t reflection = 0;
+#endif
 };
 
 struct LitVertex {
@@ -174,7 +183,7 @@ struct TextureSample {
     unsigned mix = 0;
 };
 
-enum class MeshSpace { World, View };
+enum class MeshSpace { World, Actor, View };
 
 struct View {
     Vec3 position, right, up, forward, negOrigin;
@@ -228,12 +237,6 @@ View makeView(const Camera& camera, int width, int height, float near) {
 
 constexpr uint16_t rgb(int r, int g, int b) { return uint16_t((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)); }
 
-uint16_t multiply(uint16_t color, unsigned shade) {
-    return uint16_t((((color >> 11) * shade >> 8) << 11) |
-                    ((((color >> 5) & 63) * shade >> 8) << 5) |
-                    ((color & 31) * shade >> 8));
-}
-
 uint16_t shaded(uint16_t color, unsigned shade, unsigned dither) {
     return uint16_t((((color >> 11) * shade + dither) >> 8) << 11 |
                     ((((color >> 5) & 63) * shade + dither) >> 8) << 5 |
@@ -249,6 +252,22 @@ uint16_t blend(uint16_t a, uint16_t b, unsigned alpha) {
     const uint32_t value = ((from * inv + to * alpha) >> 5) & mask;
     return uint16_t(value | (value >> 16));
 }
+
+#ifndef ESP_PLATFORM
+uint8_t reflectedLight(Finish finish, Vec3 outward, Vec3 towardEye, Vec3 sun, Vec3 up, unsigned exposure) {
+    if (finish != Finish::Steel && finish != Finish::Paint && finish != Finish::Glass) return 0;
+    const Vec3 n = normalized(outward), eye = normalized(towardEye);
+    const float facing = std::clamp(dot(n, eye), 0.f, 1.f);
+    const Vec3 reflected = n * (2.f * facing) - eye;
+    const float sky = std::clamp(.48f + .5f * dot(reflected, up), 0.f, 1.f);
+    float glint = std::max(0.f, dot(reflected, sun));
+    glint *= glint;
+    glint *= glint;
+    const float rim = (1.f - facing) * (1.f - facing);
+    const float coat = finish == Finish::Glass ? .63f : finish == Finish::Steel ? .34f : .19f;
+    return uint8_t(exposure * coat * std::min(1.f, sky * (.20f + .8f * rim) + glint * glint));
+}
+#endif
 
 uint16_t addLight(uint16_t pixel, uint16_t tint, unsigned strength) {
     const unsigned red = (pixel >> 11) + (((tint >> 11) * strength + 128) >> 8);
@@ -469,22 +488,23 @@ Vec3 duskGradient(float elevation) {
     return a.color + (b.color - a.color) * t;
 }
 
-Texture halfTexture(const Texture& source) {
+Texture halfTexture(const Texture& source, bool cutout) {
     Texture texture{std::max(1, source.width / 2), std::max(1, source.height / 2), {}};
     texture.pixels.resize(texture.width * texture.height);
     for (int y = 0; y < texture.height; ++y) {
         for (int x = 0; x < texture.width; ++x) {
-            unsigned red = 0, green = 0, blue = 0, count = 0;
+            unsigned red = 0, green = 0, blue = 0, count = 0, holes = 0;
             for (int sy = y * source.height / texture.height; sy < (y + 1) * source.height / texture.height; ++sy) {
                 for (int sx = x * source.width / texture.width; sx < (x + 1) * source.width / texture.width; ++sx) {
                     const auto color = source.pixels[sy * source.width + sx];
+                    if (cutout && !color) { ++holes; continue; }
                     red += color >> 11;
                     green += (color >> 5) & 63;
                     blue += color & 31;
                     ++count;
                 }
             }
-            texture.pixels[y * texture.width + x] = uint16_t(((red + count / 2) / count) << 11 |
+            texture.pixels[y * texture.width + x] = !count || count < holes ? 0 : uint16_t(((red + count / 2) / count) << 11 |
                 ((green + count / 2) / count) << 5 | ((blue + count / 2) / count));
         }
     }
@@ -521,6 +541,11 @@ struct Renderer::Impl {
     bool hiZAnyOpen = true;
     std::array<std::vector<uint16_t>, 6> sunsetSky;
     std::vector<PosedVertex> posedVertices;
+#ifndef ESP_PLATFORM
+    std::vector<Vec3> curvedNormals;
+    bool desktopLighting = false;
+    Vec3 weaponLamp{};
+#endif
     // Reused for world chunk rendering.
     std::array<CachedProjection, 128> projections{};
     std::vector<Primitive> solid, translucent;
@@ -677,6 +702,9 @@ struct Renderer::Impl {
             vertices = std::max(vertices, source.shipBoxCrate.vertices.size());
             prepareTerrain(scout, scoutLighting);
         }
+#ifndef ESP_PLATFORM
+        if (enhanced && (maxPixels > 400 * 225 || source.desktopScenery)) curvedNormals.resize(vertices);
+#endif
         const size_t worldAlpha = landscapeAlpha + 5 * maxActorAlpha + alphaCount(source.apache) + 3 * alphaCount(source.jet);
         translucent.reserve(2 * std::max(worldAlpha, maxWeaponAlpha));
         posedVertices.resize(vertices);
@@ -700,7 +728,12 @@ struct Renderer::Impl {
                     const Texture* previous = &source.textures[id];
                     auto& levels = mipmaps[id];
                     while (std::max(previous->width, previous->height) > 4) {
-                        levels.push_back(halfTexture(*previous));
+#ifndef ESP_PLATFORM
+                        const bool cutout = source.materials[material].finish == Finish::Foliage;
+#else
+                        constexpr bool cutout = false;
+#endif
+                        levels.push_back(halfTexture(*previous, cutout));
                         previous = &levels.back();
                     }
                 }
@@ -718,6 +751,14 @@ struct Renderer::Impl {
 #ifndef ESP_PLATFORM
             buildMeshMips(source.desktopScout);
             for (const auto& person : source.campaignPeople) buildMeshMips(person.body);
+            if (source.hasDesktopCampaignArt()) {
+                for (const auto* model : {&source.transportHelo, &source.alienTrooper, &source.alienRayGun,
+                                          &source.alienUplink, &source.alienDrone, &source.desktopAttackDrone,
+                                          &source.desktopJammer})
+                    buildMeshMips(*model);
+                buildMeshMips(source.alienEnforcer, source.enforcerUniform.data());
+                buildMeshMips(source.alienHeavyRayGun, source.enforcerUniform.data());
+            }
 #endif
         }
         baseTexInfo.reserve(source.textures.size());
@@ -943,6 +984,9 @@ struct Renderer::Impl {
 
     static void illuminate(Primitive& value, const Shade& shade, bool front) {
         value.patch = shade.patch;
+#ifndef ESP_PLATFORM
+        value.reflection = shade.reflection;
+#endif
         value.light[0] = shade.corner[0];
         value.light[1] = shade.corner[front ? 2 : 1];
         value.light[2] = shade.corner[front ? 1 : 2];
@@ -1049,6 +1093,9 @@ struct Renderer::Impl {
         };
         clip(corners, [&](const LitVertex& x, const LitVertex& y, const LitVertex& z) {
             Primitive clipped{{}, material, lit.patch, {}, mipmapped};
+#ifndef ESP_PLATFORM
+            clipped.reflection = lit.reflection;
+#endif
             if (project(clipped, x, y, z)) enqueue(clipped);
         });
     }
@@ -1065,7 +1112,18 @@ struct Renderer::Impl {
             : Transform{view.transform(transform.origin), rotToView(transform.x), rotToView(transform.y), rotToView(transform.z)};
         const Vec3 camSun = space == MeshSpace::View ? sun : rotToView(sun);
         const Vec3 camUp = space == MeshSpace::View ? up : Vec3{view.right.y, view.up.y, view.forward.y};
-        const auto movingLight = terrain->light.moving(camSun, camUp);
+        auto movingLight = terrain->light.moving(camSun, camUp);
+        unsigned exposure = meshLight;
+#ifndef ESP_PLATFORM
+        if (desktopLighting) {
+            mipmapped |= space != MeshSpace::View;
+            movingLight.local = space == MeshSpace::View ? weaponLamp : rotToView(terrain->light.localBeam(transform.origin));
+            if (space != MeshSpace::View) {
+                const unsigned ground = standing(transform.origin);
+                exposure = ground + unsigned((255 - ground) * std::clamp((transform.origin.y - 1.5f) * .18f, 0.f, 1.f));
+            }
+        }
+#endif
         constexpr Vec3 worldClassicLight{-0.28f, 0.86f, 0.43f};
         const Vec3 classicDir = space == MeshSpace::View ? worldClassicLight : rotToView(worldClassicLight);
 
@@ -1131,6 +1189,20 @@ struct Renderer::Impl {
         }
 
         const bool anyBrokenGlass = state.brokenGlass != 0;
+#ifndef ESP_PLATFORM
+        const bool fuselage = &base == &assets.transportHelo;
+        const auto rounded = [&](Finish finish) { return finish == Finish::Curved || (fuselage && finish == Finish::Paint); };
+        const bool nearModel = desktopLighting && (space != MeshSpace::World || fuselage) && mv.origin.z < 12.f && !curvedNormals.empty();
+        const float curveWeight = std::clamp((12.f - mv.origin.z) * .25f, 0.f, 1.f);
+        if (nearModel) {
+            std::fill_n(curvedNormals.data(), vertices, Vec3{});
+            for (const auto& tri : base.triangles) {
+                if (!rounded(assets.materials[uniform ? uniform[tri.material] : tri.material].finish)) continue;
+                const Vec3 n = normalized(cross(dst[tri.b].camera - dst[tri.a].camera, dst[tri.c].camera - dst[tri.a].camera));
+                for (const auto v : {tri.a, tri.b, tri.c}) curvedNormals[v] += n;
+            }
+        }
+#endif
         for (const Triangle& tri : base.triangles) {
             if (anyBrokenGlass && !intact(state, tri.glass)) continue;
             const auto material = uniform ? uniform[tri.material] : tri.material;
@@ -1148,8 +1220,24 @@ struct Renderer::Impl {
             const auto shadeFace = [&](bool front) -> Shade {
                 if (invasionDusk && mat.emissive) return Shade{{255, 255, 255}};
                 const Vec3 turned = doubleSided ? cross(b.camera - a.camera, c.camera - a.camera) : normal;
-                const uint8_t level = enhanced ? movingLight.level(front ? turned * -1 : turned, meshLight)
+                const Vec3 outward = front ? turned * -1 : turned;
+                const uint8_t level = enhanced ? movingLight.level(outward, exposure)
                                                : lightFor(turned, metallic, classicDir);
+#ifndef ESP_PLATFORM
+                if (desktopLighting) {
+                    Shade lit{{level, level, level}};
+                    lit.reflection = reflectedLight(mat.finish, outward, (a.camera + b.camera + c.camera) * -1.f,
+                                                    camSun, camUp, exposure);
+                    if (nearModel && rounded(mat.finish)) {
+                        const auto corner = [&](uint32_t v) {
+                            const uint8_t smooth = movingLight.level(curvedNormals[v] * (front ? -1.f : 1.f), exposure);
+                            return uint8_t(level + (int(smooth) - level) * curveWeight);
+                        };
+                        lit = {{corner(tri.a), corner(tri.b), corner(tri.c)}, lit.patch, lit.reflection};
+                    }
+                    return lit;
+                }
+#endif
                 return Shade{{level, level, level}};
             };
             if (a.projected.depth > 0 && b.projected.depth > 0 && c.projected.depth > 0) {
@@ -1188,13 +1276,23 @@ struct Renderer::Impl {
             submitFace(tri, tri.material, vertex, [&](bool front) {
                 if (!enhanced) return Shade{{terrain->levels[i], terrain->levels[i], terrain->levels[i]}};
                 const FaceLight& face = terrain->light.faces[i];
+                Shade lit{};
                 if (!face.back) {
                     // The light map covers the top of a ground face. Its underside stays dim.
-                    if (front) return Shade{{255, 255, 255}, uint16_t(face.front[0] | face.front[1] << 8)};
-                    return Shade{{96, 96, 96}};
+                    lit = front ? Shade{{255, 255, 255}, uint16_t(face.front[0] | face.front[1] << 8)} : Shade{{96, 96, 96}};
+                } else lit = front ? Shade{{face.front[0], face.front[1], face.front[2]}} : Shade{{face.back, face.back, face.back}};
+#ifndef ESP_PLATFORM
+                const auto finish = assets.materials[tri.material].finish;
+                if (desktopLighting && (finish == Finish::Glass || finish == Finish::Paint || finish == Finish::Steel)) {
+                    const Vec3 a = mesh.position(tri.a), b = mesh.position(tri.b), c = mesh.position(tri.c);
+                    const Vec3 n = hasOneSided ? terrain->normals[i] : cross(b - a, c - a);
+                    const Vec3 center = (a + b + c) / 3.f;
+                    const unsigned exposure = face.back ? lit.corner[0] : terrain->light.at(center.x, center.z);
+                    lit.reflection = reflectedLight(finish, front ? n * -1.f : n, view.position - center,
+                                                    terrain->light.sun, {0, 1, 0}, exposure);
                 }
-                if (front) return Shade{{face.front[0], face.front[1], face.front[2]}};
-                return Shade{{face.back, face.back, face.back}};
+#endif
+                return lit;
             }, enhanced);
         }
     }
@@ -1301,11 +1399,14 @@ struct Renderer::Impl {
         return uint32_t(int32_t(v * 65536.0f + (v >= 0.f ? 0.5f : -0.5f)));
     }
 
-    static FOD_NOINLINE TextureSample selectMip(const TexInfo* base, const std::vector<TexInfo>& levels, float footprint) {
+    static FOD_NOINLINE TextureSample selectMip(const TexInfo* base, const std::vector<TexInfo>& levels, float footprint, bool cutout) {
         const TexInfo* fine = base;
         for (const auto& next : levels) {
             if (footprint <= 1.3f) break;
-            if (footprint < 2.1f) return TextureSample{fine, &next, unsigned((footprint - 1.3f) * 320)};
+            if (footprint < 2.1f) {
+                if (cutout) return TextureSample{footprint < 1.7f ? fine : &next};
+                return TextureSample{fine, &next, unsigned((footprint - 1.3f) * 320)};
+            }
             fine = &next;
             footprint *= 0.5f;
         }
@@ -1347,6 +1448,11 @@ struct Renderer::Impl {
         constexpr bool usesUv = textured || backdrop;
         const auto& [a, b, c] = t.p;
         const Material* material = surface ? &assets.materials[t.material] : nullptr;
+#ifndef ESP_PLATFORM
+        const bool cutout = textured && material->finish == Finish::Foliage;
+#else
+        constexpr bool cutout = false;
+#endif
         const TexInfo* base = textured ? &baseTexInfo[material->texture] : nullptr;
 
         const float fMinX = std::min({a.x, b.x, c.x}), fMaxX = std::max({a.x, b.x, c.x});
@@ -1360,13 +1466,31 @@ struct Renderer::Impl {
         const float area = edge(a, b, c.x, c.y);
         const float dx[3]{b.y - c.y, c.y - a.y, a.y - b.y};
         const float dy[3]{c.x - b.x, a.x - c.x, b.x - a.x};
-        const uint16_t flat = material ? multiply(material->color, t.light[0]) : 0;
+#ifndef ESP_PLATFORM
+        const auto* gains = surface && desktopLighting && !material->emissive ? terrain->light.diffuse.data() : nullptr;
+        const auto fixedGain = gains ? gains[t.light[0]] : SceneLight::Gain{t.light[0], t.light[0], t.light[0]};
+#endif
+        const auto lightPixel = [&](uint16_t texel, unsigned level, unsigned dither = 0) {
+#ifndef ESP_PLATFORM
+            if (gains) {
+                const auto gain = detail ? gains[level] : fixedGain;
+                const uint16_t lit = uint16_t((((texel >> 11) * gain.r + dither) >> 8) << 11 |
+                    (((((texel >> 5) & 63) * gain.g + dither) >> 8) << 5) | (((texel & 31) * gain.b + dither) >> 8));
+                return t.reflection ? blend(lit, terrain->light.reflection, t.reflection) : lit;
+            }
+#endif
+            return shaded(texel, level, dither);
+        };
+        const uint16_t flat = material ? lightPixel(material->color, t.light[0]) : 0;
         const float depthScale = view.near * 65534;
         const bool useEnhanced = enhanced;
         const uint8_t light0 = t.light[0];
         const uint16_t matColor = material ? material->color : 0;
         const unsigned matAlpha = material ? material->alpha : 255u;
         const GroundPatch* patch = detail && base && t.patch != SceneLight::noPatch ? &terrain->light.patches[t.patch] : nullptr;
+#ifndef ESP_PLATFORM
+        const bool damp = patch && view.width > 400 && material->finish == Finish::Damp && !thermal;
+#endif
         const bool smooth = detail && !patch && (t.light[0] != t.light[1] || t.light[0] != t.light[2]);
         const bool varying = smooth || patch;
         const bool hazy = detail && surface && std::min({a.depth, b.depth, c.depth}) < hazeStart;
@@ -1414,21 +1538,22 @@ struct Renderer::Impl {
                                 const float fp = std::max(
                                     std::max(std::abs(dudx - um * dzdx), std::abs(dudy - um * dzdy)) * base->fWidth,
                                     std::max(std::abs(dvdx - vm * dzdx), std::abs(dvdy - vm * dzdy)) * base->fHeight) * invM;
-                                sample = selectMip(base, mipTexInfo[material->texture], fp);
+                                sample = selectMip(base, mipTexInfo[material->texture], fp, cutout);
                                 mipReady = true;
                             }
                             const float invZ = 1.0f / std::max(z, 1e-6f);
                             pixel = fetchTexel(sample, (a.u * e0 + b.u * e1 + c.u * e2) * invArea * invZ,
                                                        (a.v * e0 + b.v * e1 + c.v * e2) * invArea * invZ);
-                            if constexpr (!detail) pixel = multiply(pixel, light0);
+                            if (cutout && !pixel) continue;
+                            if constexpr (!detail) pixel = lightPixel(pixel, light0);
                         }
                         if constexpr (detail) {
                             if (varying) {
                                 const float lVal = (t.light[0] * e0 + t.light[1] * e1 + t.light[2] * e2) * invArea;
                                 const unsigned d = (y & 1) ? ((x & 1) ? 96u : 224u) : ((x & 1) ? 160u : 32u);
-                                pixel = shaded(textured ? pixel : matColor, unsigned(std::clamp(int(lVal), 0, 255)), d);
+                                pixel = lightPixel(textured ? pixel : matColor, unsigned(std::clamp(int(lVal), 0, 255)), d);
                             } else if constexpr (textured) {
-                                pixel = multiply(pixel, light0);
+                                pixel = lightPixel(pixel, light0);
                             }
                             if (hazy) {
                                 if (const unsigned level = unsigned(haze[newDepth >> 6]) >> hazeShift) pixel = veil(pixel, level);
@@ -1460,7 +1585,7 @@ struct Renderer::Impl {
             const float footprint = std::max(
                 std::max(std::abs(dudx - uVal * dzdx), std::abs(dudy - uVal * dzdy)) * base->fWidth,
                 std::max(std::abs(dvdx - vVal * dzdx), std::abs(dvdy - vVal * dzdy)) * base->fHeight) * inv;
-            return selectMip(base, *levels, footprint);
+            return selectMip(base, *levels, footprint, cutout);
         };
         TextureSample triangleTexture{base};
         bool perspectiveMips = false;
@@ -1666,7 +1791,7 @@ struct Renderer::Impl {
                         const uint16_t newDepth = fastZ ? encodedDepthFast(z)
                             : useEnhanced ? encodedDepth(z) : uint16_t(std::clamp(z * depthScale, 0.0f, 65535.0f));
                         if (newDepth <= depth[at]) continue;
-                        uint16_t pixel = varying ? shaded(matColor, std::min(unsigned(lit) >> 16, 255u), dCur) : flat;
+                        uint16_t pixel = varying ? lightPixel(matColor, std::min(unsigned(lit) >> 16, 255u), dCur) : flat;
                         if (hazy) {
                             if (const unsigned level = unsigned(haze[newDepth >> 6]) >> hazeShift) pixel = veil(pixel, level);
                         }
@@ -1686,11 +1811,28 @@ struct Renderer::Impl {
             bool patchReady = false, mapped = false;
             float cellX = 0, cellY = 0, cellStepX = 0, cellStepY = 0, mapMix = 0;
             int mapLevel = 0;
+#ifndef ESP_PLATFORM
+            // A level wet surface picks up more sky at grazing angles. Evaluate once per
+            // scanline and apply it only when sampling the existing ground-light spans.
+            const float grazing = damp ? std::clamp(1.f + view.forward.y +
+                view.up.y * (view.height * .5f - y) / view.focal, 0.f, 1.f) : 0.f;
+            const float wetResponse = (.56f * grazing * grazing - .24f) / 255.f;
+#endif
             const auto mapLight = [&](int pixels) {
                 const int lx = int(cellX + cellStepX * pixels), ly = int(cellY + cellStepY * pixels);
                 const int fine = terrain->light.sample(lx, ly, mapLevel);
-                if (mapMix <= 0) return fine << 8;
-                return (fine << 8) + int((terrain->light.sample(lx, ly, mapLevel + 1) - fine) * mapMix);
+                int lit = fine << 8;
+                if (mapMix > 0) lit += int((terrain->light.sample(lx, ly, mapLevel + 1) - fine) * mapMix);
+#ifndef ESP_PLATFORM
+                if (damp) {
+                    // Anchor broad damp patches to the ground. Skew two coordinates so
+                    // the existing soft mask doesn't repeat in rows along the paving.
+                    const unsigned gx = unsigned(lx) >> 6, gy = unsigned(ly) >> 6;
+                    const auto wet = atmosphere::clouds[1].pixels[((gy + (gx >> 1)) & 31) * 32 + ((gx - (gy >> 2)) & 31)];
+                    lit = std::min(255 << 16, int(lit * (1.f + wet * wetResponse)));
+                }
+#endif
+                return lit;
             };
 
             float cachedInvZ = 0.f;
@@ -1773,21 +1915,22 @@ struct Renderer::Impl {
                         if (!(mask & (1u << k))) continue;
                         const float invZ = 1.0f / std::max(z + dzdx * float(k), 1e-6f);
                         uint16_t pixel = fetchTexel(samp, (u + dudx * float(k)) * invZ, (v + dvdx * float(k)) * invZ);
+                        if (cutout && !pixel) continue;
                         if constexpr (detail) {
                             if (varying) {
                                 const int relX = x - left + k;
                                 const int lv = mapped ? mapLight(relX)
                                                       : smooth ? (smoothStart + cornerStep * relX) : (255 << 16);
-                                pixel = shaded(pixel, std::min(unsigned(lv) >> 16, 255u),
+                                pixel = lightPixel(pixel, std::min(unsigned(lv) >> 16, 255u),
                                                ((minX + x + k) & 1) ? dOdd : dEven);
                             } else {
-                                pixel = multiply(pixel, light0);
+                                pixel = lightPixel(pixel, light0);
                             }
                             if (hazy) {
                                 if (const unsigned level = unsigned(haze[zBuf[k] >> 6]) >> hazeShift) pixel = veil(pixel, level);
                             }
                         } else {
-                            pixel = multiply(pixel, light0);
+                            pixel = lightPixel(pixel, light0);
                         }
                         color[at + k] = opaque ? pixel : blend(color[at + k], pixel, matAlpha);
                         if (opaque) depth[at + k] = zBuf[k];
@@ -1858,12 +2001,12 @@ struct Renderer::Impl {
                     const uint8_t cLogW = sample.coarse ? sample.coarse->logW : 0;
                     const unsigned mix = sample.mix;
 
-                    if (opaque && !cPixels && fullSpan) {
+                    if (opaque && !cPixels && fullSpan && !cutout) {
                         if constexpr (!detail) {
                             for (int k = 0; k < spanLen; ++k, uFix += duFix, vFix += dvFix) {
                                 const int tx = int(uFix >> 16) & maskW;
                                 const int ty = int(vFix >> 16) & maskH;
-                                cOut[k] = multiply(texPixels[(ty << logW) + tx], light0);
+                                cOut[k] = lightPixel(texPixels[(ty << logW) + tx], light0);
                                 dOut[k] = zBuf[k];
                             }
                         } else {
@@ -1871,8 +2014,8 @@ struct Renderer::Impl {
                                 const int tx = int(uFix >> 16) & maskW;
                                 const int ty = int(vFix >> 16) & maskH;
                                 uint16_t pixel = texPixels[(ty << logW) + tx];
-                                pixel = varying ? shaded(pixel, std::min(unsigned(lit) >> 16, 255u), dCur)
-                                                : multiply(pixel, light0);
+                                pixel = varying ? lightPixel(pixel, std::min(unsigned(lit) >> 16, 255u), dCur)
+                                                : lightPixel(pixel, light0);
                                 if (hazy) {
                                     if (const unsigned level = unsigned(haze[zBuf[k] >> 6]) >> hazeShift) pixel = veil(pixel, level);
                                 }
@@ -1887,15 +2030,16 @@ struct Renderer::Impl {
                             const int tx = int(uFix >> 16) & maskW;
                             const int ty = int(vFix >> 16) & maskH;
                             uint16_t pixel = texPixels[(ty << logW) + tx];
+                            if (cutout && !pixel) continue;
                             if (cPixels) pixel = blend(pixel, cPixels[((ty >> 1) << cLogW) + (tx >> 1)], mix);
                             if constexpr (detail) {
-                                pixel = varying ? shaded(pixel, std::min(unsigned(lit) >> 16, 255u), dCur)
-                                                : multiply(pixel, light0);
+                                pixel = varying ? lightPixel(pixel, std::min(unsigned(lit) >> 16, 255u), dCur)
+                                                : lightPixel(pixel, light0);
                                 if (hazy) {
                                     if (const unsigned level = unsigned(haze[zBuf[k] >> 6]) >> hazeShift) pixel = veil(pixel, level);
                                 }
                             } else {
-                                pixel = multiply(pixel, light0);
+                                pixel = lightPixel(pixel, light0);
                             }
                             cOut[k] = opaque ? pixel : blend(cOut[k], pixel, matAlpha);
                             if (opaque) dOut[k] = zBuf[k];
@@ -1914,6 +2058,7 @@ struct Renderer::Impl {
                         const int tx = texel(uCur, texW);
                         const int ty = texel(vCur, texH);
                         uint16_t pixel = texPixels[ty * texW + tx];
+                        if (cutout && !pixel) continue;
                         if (sample.coarse) {
                             const auto& coarse = *sample.coarse;
                             const int cx = halfSize ? (tx >> 1) : texel(uCur * cScaleU, coarse.width);
@@ -1921,13 +2066,13 @@ struct Renderer::Impl {
                             pixel = blend(pixel, coarse.pixels[cy * coarse.width + cx], sample.mix);
                         }
                         if constexpr (detail) {
-                            pixel = varying ? shaded(pixel, std::min(unsigned(lit) >> 16, 255u), dCur)
-                                            : multiply(pixel, light0);
+                            pixel = varying ? lightPixel(pixel, std::min(unsigned(lit) >> 16, 255u), dCur)
+                                            : lightPixel(pixel, light0);
                             if (hazy) {
                                 if (const unsigned level = unsigned(haze[zBuf[k] >> 6]) >> hazeShift) pixel = veil(pixel, level);
                             }
                         } else {
-                            pixel = multiply(pixel, light0);
+                            pixel = lightPixel(pixel, light0);
                         }
                         cOut[k] = opaque ? pixel : blend(cOut[k], pixel, matAlpha);
                         if (opaque) dOut[k] = zBuf[k];
@@ -2013,7 +2158,7 @@ struct Renderer::Impl {
         meshLight = standing(actor.position);
         const auto* uniform = player && !assets.playerUniform.empty() ? assets.playerUniform.data() : nullptr;
         const bool legacyMetal = !player && state.difficulty >= 9 && assets.playerUniform.empty() && assets.hanzFrames.empty();
-        submit(mesh, state, transform, MeshSpace::World,
+        submit(mesh, state, transform, MeshSpace::Actor,
                mesh.vertexCount() == next.vertexCount() ? &next : nullptr, actor.frameBlend, legacyMetal, topology, uniform);
     }
 
@@ -2127,7 +2272,7 @@ struct Renderer::Impl {
         }
 
         meshLight = standing(actor.position);
-        submit(campaignPoseBlend, state, transform, MeshSpace::World, nullptr, 0.f, false, &model.body, nullptr, nullptr, enhanced);
+        submit(campaignPoseBlend, state, transform, MeshSpace::Actor, nullptr, 0.f, false, &model.body, nullptr, nullptr, enhanced);
         return true;
     }
 #endif
@@ -2160,7 +2305,7 @@ struct Renderer::Impl {
             const auto& outfit = assets.civilianUniforms[ma.variant % 3];
             const auto& pose = poses[std::min<size_t>(actor.frame, poses.size() - 1)];
             const auto& next = poses[std::min<size_t>(actor.nextFrame, poses.size() - 1)];
-            submit(pose, state, transform, MeshSpace::World, &next, actor.frameBlend, false, &assets.civilianMesh,
+            submit(pose, state, transform, MeshSpace::Actor, &next, actor.frameBlend, false, &assets.civilianMesh,
                    outfit.empty() ? nullptr : outfit.data());
             return;
         }
@@ -2180,7 +2325,7 @@ struct Renderer::Impl {
             } else if (ma.role == MissionRole::Civilian && !assets.civilianUniforms[ma.variant % 3].empty()) {
                 uniform = assets.civilianUniforms[ma.variant % 3].data();
             }
-            submit(mesh, state, transform, MeshSpace::World,
+            submit(mesh, state, transform, MeshSpace::Actor,
                    mesh.vertexCount() == next.vertexCount() ? &next : nullptr, actor.frameBlend, false, topology, uniform);
             return;
         }
@@ -2244,12 +2389,12 @@ struct Renderer::Impl {
                         }
                     }
 #endif
-                    submit(alienPoseBlend, state, transform, MeshSpace::World, nullptr, 0, false, &body, uniform);
+                    submit(alienPoseBlend, state, transform, MeshSpace::Actor, nullptr, 0, false, &body, uniform);
                 } else {
-                    submit(poses[from], state, transform, MeshSpace::World, &poses[to], actor.frameBlend, false, &body, uniform);
+                    submit(poses[from], state, transform, MeshSpace::Actor, &poses[to], actor.frameBlend, false, &body, uniform);
                 }
             } else {
-                submit(assets.alienTrooper, state, transform, MeshSpace::World, nullptr, 0, false, nullptr, uniform);
+                submit(assets.alienTrooper, state, transform, MeshSpace::Actor, nullptr, 0, false, nullptr, uniform);
             }
             // The grip, bore and muzzle match the gameplay rig.
             const Mesh& gunMesh = armored ? assets.alienHeavyRayGun : assets.alienRayGun;
@@ -2359,11 +2504,19 @@ struct Renderer::Impl {
     unsigned standing(Vec3 position) const { return 128 + terrain->light.at(position.x, position.z) / 2; }
 
     // Darken the ground under a figure. The disc fades from a dark core to nothing at its rim.
-    void contactShadow(Vec3 feet, float radius) {
-        const Bounds bounds{feet - Vec3{radius, 0, radius}, feet + Vec3{radius, 0.1f, radius}};
+    void contactShadow(Vec3 feet, float radius, Vec3 axis = {}, float stretch = 0.f, float dark = 150.f) {
+#ifndef ESP_PLATFORM
+        if (desktopLighting && stretch == 0.f) {
+            axis = normalized({-sun.x, 0, -sun.z});
+            stretch = radius * (1.f - sun.y) * (terrain->light.at(feet.x, feet.z) / 255.f);
+            feet += axis * (stretch * .65f);
+        }
+#endif
+        const float bound = radius + stretch;
+        const Bounds bounds{feet - Vec3{bound, 0, bound}, feet + Vec3{bound, 0.1f, bound}};
         if (!view.sees(bounds) || occluded(bounds)) return;
         constexpr int segments = 10;
-        constexpr float core = 0.45f, dark = 150, clear = 255;
+        constexpr float core = 0.45f, clear = 255;
         const Vec3 center = feet + Vec3{0, 0.07f, 0};
         static const auto directions = [] {
             std::array<Vec3, segments + 1> ring;
@@ -2374,7 +2527,13 @@ struct Renderer::Impl {
             return ring;
         }();
         const auto corner = [&](int i, float reach, float level) {
-            return LitVertex{{view.transform(center + directions[i] * (radius * reach)), 0, 0}, level};
+            Vec3 offset = directions[i] * radius;
+#ifndef ESP_PLATFORM
+            offset += axis * (dot(directions[i], axis) * stretch);
+#else
+            (void)axis;
+#endif
+            return LitVertex{{view.transform(center + offset * reach), 0, 0}, level};
         };
         const auto fill = [&](const LitVertex& a, const LitVertex& b, const LitVertex& c) {
             const LitVertex corners[]{a, b, c};
@@ -3642,7 +3801,13 @@ struct Renderer::Impl {
             if (!enhanced) data.levels.push_back(lightFor(normal, false));
             if (oneSided) data.normals.push_back(normal);
         }
-        if (enhanced) data.light.bake(assets, map);
+        if (enhanced) {
+            bool desktopSurfaces = depth.size() > 400 * 225;
+#ifndef ESP_PLATFORM
+            desktopSurfaces |= assets.desktopScenery;
+#endif
+            data.light.bake(assets, map, desktopSurfaces);
+        }
     }
 
     void render(const Snapshot& state, int width, int height, uint16_t* target, bool collectStats) {
@@ -3664,6 +3829,9 @@ struct Renderer::Impl {
         aboardScout = scene == ArenaScene::Scout && bool(assets.scoutInterior);
         geometry = &assets.geometry(scene);
         terrain = aboardScout ? &scoutLighting : timberline ? &timberLighting : &briarLighting;
+#ifndef ESP_PLATFORM
+        desktopLighting = enhanced && !thermal && terrain->light.reflection && (width > 400 || assets.desktopScenery);
+#endif
         sun = terrain->light.sun;
         up = {0, 1, 0};
         muzzleGlowCount = 0;
@@ -3798,9 +3966,28 @@ struct Renderer::Impl {
         if (enhanced) {
             const auto shadows = timestamp();
             if (!title && missionActive) {
+#ifndef ESP_PLATFORM
+                if (desktopLighting && state.mission->evacVisible) {
+                    const Vec3 bird = state.mission->evacPos;
+                    const auto pad = mission_detail::timberline::northPad;
+                    const float ground = timberline && std::abs(bird.z - pad.z) < 9.f &&
+                                         std::abs(bird.x - pad.x) < 9.f ? pad.y - .084f : 0.f;
+                    const float height = std::max(0.f, bird.y - ground);
+                    if (height < 5.f) {
+                        const Vec3 axis{std::sin(state.mission->evacYaw), 0, std::cos(state.mission->evacYaw)};
+                        const Vec3 drift = Vec3{sun.x, 0, sun.z} * ((height + .8f) / sun.y);
+                        contactShadow(Vec3{bird.x, ground, bird.z} - drift - axis * .54f,
+                                      1.65f + .16f * height, axis, 2.8f, 148.f + 21.f * height);
+                    }
+                }
+#endif
                 for (const auto& ma : state.mission->actors) {
                     if (!ma.active || !ma.actor.visible) continue;
-                    const Vec3 ground{ma.actor.position.x, 0.f, ma.actor.position.z};
+                    Vec3 ground{ma.actor.position.x, 0.f, ma.actor.position.z};
+#ifndef ESP_PLATFORM
+                    if (desktopLighting && ma.role != MissionRole::AlienDrone && ma.motion.grounded)
+                        ground.y = ma.actor.position.y;
+#endif
                     contactShadow(ground, ma.role == MissionRole::AlienDrone ? 0.48f
                                           : ma.role == MissionRole::AlienTrooper ? 0.78f : 0.62f);
                 }
@@ -3863,6 +4050,12 @@ struct Renderer::Impl {
             sun = {dot(terrain->light.sun, view.right), dot(terrain->light.sun, view.up), dot(terrain->light.sun, view.forward)};
             up = {view.right.y, view.up.y, view.forward.y};
             meshLight = standing(camera.position);
+#ifndef ESP_PLATFORM
+            if (desktopLighting) {
+                const Vec3 beam = terrain->light.localBeam(camera.position);
+                weaponLamp = {dot(beam, view.right), dot(beam, view.up), dot(beam, view.forward)};
+            }
+#endif
             const Vec3 travel{dot(state.player.motion, view.right), state.player.motion.y,
                               state.player.motion.x * view.forward.x + state.player.motion.z * view.forward.z};
             Camera firstPerson{{}, 0, 0, state.camera.fov};
@@ -3909,6 +4102,7 @@ uint64_t Renderer::workingBytes() const {
            impl_->posedVertices.capacity() * sizeof(PosedVertex) +
            impl_->alienPoseBlend.posePositions.capacity() * sizeof(Vec3) +
 #ifndef ESP_PLATFORM
+           impl_->curvedNormals.capacity() * sizeof(Vec3) +
            impl_->campaignPoseBlend.posePositions.capacity() * sizeof(Vec3) +
 #endif
            (impl_->solid.capacity() + impl_->translucent.capacity()) * sizeof(Primitive) +
