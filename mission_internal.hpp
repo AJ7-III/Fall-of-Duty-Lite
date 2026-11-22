@@ -320,6 +320,7 @@ private:
     // Timberline and The Array.
     void startOperation(Snapshot& snap, Vec3& position, float& yaw, MissionHost& host, bool retry);
     void startScoutOperation(Snapshot& snap, Vec3& position, float& yaw, MissionHost& host, bool retry);
+    void beginScoutFlightLeg();
     void enterScoutStage(OperationStage stage, MissionHost& host);
     void stepScout(Snapshot& snap, const Input& input, double dt, MissionHost& host, bool stabilizing);
     void stepSimulation(Snapshot& snap, const Input& input, double dt, bool playerFired,
@@ -366,6 +367,7 @@ private:
     MissionSnapshot state_{};
     std::array<PlasmaFlight, MissionSnapshot::maxPlasma> plasmaFlights_{};
     std::shared_ptr<MissionSnapshot> published_;
+    std::array<std::shared_ptr<MissionSnapshot>, 2> retiredSnapshots_{};
     std::array<Agent, MissionSnapshot::maxActors> agents_{};
 #ifdef FOD_LOCAL_DUEL
     bool coOp_ = false;
@@ -387,8 +389,8 @@ private:
         double cargoAt = 0, diversionUntil = 0, progress = 0;
         double landingAt = -1;
         bool port = false;
-        Vec3 flightFrom{}, flightPosition{}, chaseHeading{};
-        float flightLateral = 0.f;
+        Vec3 flightFrom{}, flightPosition{}, flightHeading{}, flightRight{}, chaseHeading{};
+        float flightRange = 0.f, flightLateral = 0.f, gateLateral = 0.f;
     } scout_{};
     bool legacyArray_ = false;
     bool legacyScout_ = false;

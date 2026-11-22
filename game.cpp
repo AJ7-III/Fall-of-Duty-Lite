@@ -1359,14 +1359,15 @@ struct Game::Impl {
         const bool wasHandheld = handheld();
         const bool laptopOpen = laptop == Phase::Raising || laptop == Phase::Out;
         if (input.edge(Streak)) {
-            if (s.apacheReady && apache.phase == Flight::Off && !s.dead && !laptopOpen && transmitter == Phase::Away) {
+            const auto ready = s.readyStreakDevice();
+            if (laptopOpen) {
+                closeLaptop();
+            } else if (ready == Device::Transmitter) {
                 transmitter = Phase::Raising;
                 transmitterTime = 0;
                 signalSent = false;
                 sound(Sound::Laptop, .8f);
-            } else if (laptopOpen) {
-                closeLaptop();
-            } else if (s.airstrikeReady && !s.dead && transmitter == Phase::Away) {
+            } else if (ready == Device::Laptop) {
                 laptop = Phase::Raising;
                 laptopTime = 0;
                 s.cursorX = s.cursorZ = 0;
@@ -1426,7 +1427,7 @@ struct Game::Impl {
         auto& s = snapshot;
         auto& r = rival(slot);
         r.counted = true;
-        r.respawn = 5;
+        r.respawn = s.freeForAll ? 5 : 3;
         if (r.attacker != playerSlot) {
             ++rivalScore(r.attacker);
             emit(EventKind::BotKill, 0, r.bot.actor.position, 0, slot, r.attacker);

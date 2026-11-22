@@ -142,20 +142,36 @@ uint16_t operationColor(const OperationView& op) {
     return rgb(104, 232, 250);
 }
 
-// The Signal button as printed on the controller in use.
-const char* signalButton(const MenuState& menu) {
+struct ActionLabels {
+    const char* jump;
+    const char* fire;
+    const char* streak;
+    const char* signal;
+};
+
+ActionLabels actionLabels(const MenuState& menu) {
 #ifdef FOD_LOCAL_DUEL
     switch (menu.controls) {
-    case MenuControls::Keyboard: return "F";
-    case MenuControls::Xbox: return "LB";
-    case MenuControls::Nintendo: return "L";
-    case MenuControls::Default: return "F / L1";
-    default: return "L1";
+    case MenuControls::Keyboard: return {"Z", "LMB", "4", "F"};
+    case MenuControls::Xbox: return {"A", "RT", "D-UP", "LB"};
+    case MenuControls::Nintendo: return {"B", "ZR/R2", "D-UP", "L"};
+    case MenuControls::Gamepad: return {"BOTTOM BUTTON", "R TRIGGER", "D-UP", "L BUMPER"};
+    default: break;
     }
 #else
     (void)menu;
-    return "L1";
 #endif
+    return {"CROSS", "R2", "D-UP", "L1"};
+}
+
+void drawReadyStreak(const Painter& p, const Snapshot& s, const MenuState& menu) {
+    const Device next = s.readyStreakDevice();
+    if (next == Device::None) return;
+    char hint[32];
+    std::snprintf(hint, sizeof(hint), "%s  %s", actionLabels(menu).streak,
+                  next == Device::Transmitter ? "APACHE" : "AIRSTRIKE");
+    p.rect(15, 422, 194, 28, panel);
+    p.text(24, 431, hint, accent);
 }
 
 void map(const Painter& p, const Assets& assets, const Snapshot& snap, int x, int y, int size, bool laptop) {
@@ -562,8 +578,10 @@ void menus(const Painter& p, const Snapshot& s, const MenuState& menu, Arena are
         : (s.playerScore >= 10 ? "VICTORY" : s.leadingRivalScore() >= 10 ? "DEFEAT" : "MATCH ENDED");
     const auto rows = menuOptions(menu, s.match);
     const bool showSaveError = menu.saveFailed && (menu.screen == MenuScreen::Campaign ||
-        menu.screen == MenuScreen::CoOpSetup || (home && isCampaign && s.match == Match::Results));
-    const int contentBottom = menu.editing ? 417 : menuY + rows.count * menuRowHeight + (showSaveError ? 26 : 8);
+        menu.screen == MenuScreen::CoOpSetup ||
+        (home && isCampaign && s.match == Match::Results && s.mission && s.mission->phase == MissionPhase::Victory));
+    const bool showSaved = home && s.match == Match::Results && s.mission && s.mission->nextMissionReady() && menu.chapterSaved;
+    const int contentBottom = menu.editing ? 417 : menuY + rows.count * menuRowHeight + (showSaveError || showSaved ? 26 : 8);
     p.rect(menuX - 8, 46, menuWidth + 16, contentBottom - 46, ink);
     p.rect(menuX - 8, 46, menuWidth + 16, 4,
            isCampaign && s.match == Match::Results && s.mission && s.mission->phase == MissionPhase::Failed ? alert : accent);
@@ -617,6 +635,11 @@ void menus(const Painter& p, const Snapshot& s, const MenuState& menu, Arena are
         if (isCampaign) std::snprintf(location, sizeof(location), "MISSION %d / %s", int(chapter) + 1, missionName(chapter));
         else std::snprintf(location, sizeof(location), "%s / FIRST TO TEN", arenaLabel(arena));
         p.text(menuX + 12, 118, location, muted);
+        if (isCampaign && s.match == Match::Paused) {
+            char hint[64];
+            campaignQuitHint(menu.storedProgress, hint, sizeof(hint));
+            p.text(menuX + 12, 136, hint, paper, 1);
+        }
     }
     if (menu.editing) {
         p.rect(menuX, menuY, menuWidth, 266, panel);
@@ -704,6 +727,8 @@ void menus(const Painter& p, const Snapshot& s, const MenuState& menu, Arena are
     }
     if (showSaveError)
         p.text(menuX + 12, contentBottom - 19, "COULD NOT SAVE CAMPAIGN TO STORAGE", alert, 1);
+    else if (showSaved)
+        p.text(menuX + 12, contentBottom - 19, "CAMPAIGN SAVED", playerColor, 1);
     const char* confirm = "CROSS";
     const char* back = "CIRCLE";
 #ifdef FOD_LOCAL_DUEL
@@ -777,7 +802,6 @@ void drawTitleCard(const Painter& p, float t) {
         const size_t shown = size_t(std::clamp((t - line.at) * 42.f, 0.f, float(text.size())));
         if (shown) p.text(150, line.y, text.substr(0, shown), line.color, line.scale);
     }
-    p.text(340, 444, "JUMP TO SKIP", muted, 1);
 }
 
 // Project a world point into the 800 x 480 HUD; the world view fills rows 15 to 464.
@@ -955,7 +979,7 @@ void drawSignalMarkers(const Painter& p, const Snapshot& s, const MissionSnapsho
 // The Signal button and what it does right now, low in the centre of the view.
 void drawSignalPrompt(const Painter& p, const MissionSnapshot& m, const MenuState& menu, bool held) {
     if (!m.signalReady || !m.signalHint[0]) return;
-    const std::string_view button(signalButton(menu)), hint(m.signalHint);
+    const std::string_view button(actionLabels(menu).signal), hint(m.signalHint);
     const int bw = int(button.size()) * 6 + 10;
     const int width = bw + 10 + int(hint.size()) * 6 + 12;
     const int x = 400 - width / 2, y = 398;
@@ -1103,10 +1127,12 @@ void drawMissionHud(const Painter& p, const Assets& assets, const Snapshot& s, c
 #endif
         p.text(746, 20, "PAUSE", muted, 1);
 
-    if (!support && inIntro && m.introProgress > 0.22f && m.titleCard <= 0.f) {
-        p.text(328, 444, "JUMP TO STAND", muted, 1);
+    if (!support && (m.titleCard > 0.f || m.cinematic || (inIntro && m.introProgress > 0.22f))) {
+        const bool stand = inIntro && m.titleCard <= 0.f && !m.cinematic;
+        char hint[36];
+        std::snprintf(hint, sizeof(hint), "%s TO %s", actionLabels(menu).jump, stand ? "STAND" : "SKIP");
+        p.text(400 - int(std::strlen(hint)) * 3, 444, hint, muted, 1);
     }
-    if (m.cinematic && !support) p.text(340, 444, "JUMP TO SKIP", muted, 1);
     if (piloting) {
         const auto offset = std::clamp(m.scout.flightError * 7.f, -56.f, 56.f);
         const int reticle = 400 + int(offset);
@@ -1121,7 +1147,7 @@ void drawMissionHud(const Painter& p, const Assets& assets, const Snapshot& s, c
 #ifdef FOD_LOCAL_DUEL
         if (support) {
             char prompt[32];
-            std::snprintf(prompt, sizeof(prompt), "HOLD %s TO STABILIZE", signalButton(menu));
+            std::snprintf(prompt, sizeof(prompt), "HOLD %s TO STABILIZE", actionLabels(menu).signal);
             const std::string_view label = s.stabilizingScout ? "STABILIZING" : prompt;
             p.rect(280, 442, 240, 17, ink);
             p.text(400 - int(label.size()) * 3, 447, label, s.stabilizingScout ? playerColor : paper, 1);
@@ -1150,17 +1176,6 @@ void drawMissionHud(const Painter& p, const Assets& assets, const Snapshot& s, c
         p.text(312, 415, status, alert);
     }
 
-    if (m.friendlyFireWarn) {
-        p.rect(284, 58, 232, 24, ink);
-        p.rect(284, 58, 232, 2, alert);
-        p.text(302, 65, "CHECK YOUR FIRE!", alert, 2);
-    } else if (m.warningLock && !cutscene && !s.dead) {
-        const bool flash = (int(s.realTime * 10.0) & 1) == 0;
-        const uint16_t warnColor = flash ? rgb(255, 112, 58) : alert;
-        p.rect(224, 58, 352, 20, ink);
-        p.rect(224, 58, 352, 2, warnColor);
-        p.text(242, 64, "PLASMA CHARGE - HIT CHEST OR TAKE COVER", warnColor, 1);
-    }
     if (m.tacticalCalloutTimer > 0.f && m.tacticalCallout[0] && !cutscene && !s.dead &&
         !(thermal && m.signalReady)) {
         const std::string_view badge(m.tacticalCallout);
@@ -1184,17 +1199,24 @@ void drawMissionHud(const Painter& p, const Assets& assets, const Snapshot& s, c
         const int x = 400 + int(std::sin(bearing) * 64), y = 240 - int(std::cos(bearing) * 64);
         p.rect(x - 3, y - 3, 7, 7, alert);
     }
-    if ((s.airstrikeReady || s.apacheReady) && !cutscene) {
-        p.rect(15, 422, 194, 28, panel);
-        p.text(24, 431, s.airstrikeReady ? "UP  AIRSTRIKE" : "UP  APACHE", accent);
-    }
+    if (!cutscene && !support) drawReadyStreak(p, s, menu);
     if (s.device == Device::Transmitter) {
         p.rect(298, 378, 203, 71, panel);
         p.rect(298, 378, 203, 3, accent);
         p.text(312, 391, "APACHE CONTROL", paper, 2);
         p.rect(312, 419, int(174 * std::clamp(s.deviceAmount, 0.0f, 1.0f)), 9, accent);
     }
-    if (s.killConfirm > 0 && !cutscene && !(thermal && (m.warningLock || m.friendlyFireWarn))) {
+    if (m.friendlyFireWarn) {
+        p.rect(284, 58, 232, 24, ink);
+        p.rect(284, 58, 232, 2, alert);
+        p.text(302, 65, "CHECK YOUR FIRE!", alert, 2);
+    } else if (m.warningLock && !cutscene && !s.dead) {
+        const bool flash = (int(s.realTime * 10.0) & 1) == 0;
+        const uint16_t warnColor = flash ? rgb(255, 112, 58) : alert;
+        p.rect(224, 58, 352, 20, ink);
+        p.rect(224, 58, 352, 2, warnColor);
+        p.text(242, 64, "PLASMA CHARGE - HIT CHEST OR TAKE COVER", warnColor, 1);
+    } else if (s.killConfirm > 0 && !cutscene && !s.dead) {
         const auto color = s.headshot ? gold : rgb(72, 248, 255);
         p.rect(267, 56, 266, thermal ? 28 : 36, ink);
         p.rect(267, 56, 266, 2, color);
@@ -1270,24 +1292,28 @@ void paintHud(const Painter& p, const Assets& assets, const Snapshot& s, const M
         const int x = 400 + int(std::sin(bearing) * 64), y = 240 - int(std::cos(bearing) * 64);
         p.rect(x - 3, y - 3, 7, 7, alert);
     }
-    if (s.airstrikeReady || s.apacheReady) {
-        p.rect(15, 422, 194, 28, panel);
-        p.text(24, 431, s.airstrikeReady ? "UP  AIRSTRIKE" : "UP  APACHE", accent);
-    }
+    drawReadyStreak(p, s, menu);
     if (s.device == Device::Laptop) {
         const int slide = int((1 - std::clamp(s.deviceAmount, 0.0f, 1.0f)) * 440);
         p.rect(230, 52 + slide, 341, 395, ink);
         p.rect(230, 52 + slide, 341, 4, accent);
         p.text(247, 68 + slide, "AIRSTRIKE TARGETING", paper);
         map(p, assets, s, 253, 91 + slide, 294, true);
-        p.text(251, 398 + slide, "R2 MARK / UP CLOSE", accent, 2);
+        if (s.deviceAmount >= 1.f) {
+            const auto labels = actionLabels(menu);
+            char hint[48];
+            std::snprintf(hint, sizeof(hint), "%s MARK / %s CLOSE", labels.fire, labels.streak);
+            const int length = int(std::strlen(hint));
+            const int scale = length > 25 ? 1 : 2;
+            p.text(400 - length * 3 * scale, 398, hint, accent, scale);
+        }
     } else if (s.device == Device::Transmitter) {
         p.rect(298, 378, 203, 71, panel);
         p.rect(298, 378, 203, 3, accent);
         p.text(312, 391, "APACHE CONTROL", paper, 2);
         p.rect(312, 419, int(174 * std::clamp(s.deviceAmount, 0.0f, 1.0f)), 9, accent);
     }
-    if (s.killConfirm > 0) {
+    if (s.killConfirm > 0 && !s.dead && s.device != Device::Laptop) {
         const auto color = s.headshot ? gold : playerColor;
         if (!s.freeForAll) {
             p.rect(329, 15, 47, 30, lineColor);
@@ -1404,10 +1430,9 @@ void scaleWorld(const uint16_t* source, int width, int height, uint16_t* framebu
         for (int sy = 0; sy < 225; ++sy) {
             const uint16_t* row = source + sy * 400;
             uint16_t* out0 = framebuffer + (sy * 2 + 15) * 800;
-            uint32_t* out32 = reinterpret_cast<uint32_t*>(out0);
             for (int sx = 0; sx < 400; ++sx) {
-                const uint32_t p = row[sx];
-                out32[sx] = p | (p << 16);
+                out0[sx * 2] = row[sx];
+                out0[sx * 2 + 1] = row[sx];
             }
             std::memcpy(out0 + 800, out0, 800 * sizeof(uint16_t));
         }

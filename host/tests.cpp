@@ -282,6 +282,13 @@ void testStreakDevices(const Assets& assets) {
     auto f = quiet();
     f.airstrikeReady = true;
     g.setupFixture(f);
+    g.step(buttons(Streak, Streak));
+    g.step(buttons(Streak, Streak));
+    CHECK(count(g, EventKind::LaptopClose) == 1);
+    g.step(buttons(Streak, Streak));
+    CHECK(g.state().readyStreakDevice() == Device::None && count(g, EventKind::LaptopOpen) == 0);
+    ticks(g, 14);
+    CHECK(g.state().readyStreakDevice() == Device::Laptop);
     g.step(buttons(Streak | Fire, Streak | Fire));
     CHECK(g.state().device == Device::Laptop && count(g, EventKind::LaptopOpen) == 1 && !count(g, EventKind::Fire));
     ticks(g, 20);
@@ -311,12 +318,14 @@ void testStreakDevices(const Assets& assets) {
     f.apacheReady = true;
     f.rival = {0, 0, .3f};
     g.setupFixture(f);
+    CHECK(g.state().readyStreakDevice() == Device::Transmitter);
     g.step(buttons(Streak, Streak));
     ticks(g, 27);
     CHECK(g.state().device == Device::Transmitter && !g.state().apacheActive);
     g.step({});
     CHECK(count(g, EventKind::ApacheLaunch) == 1 && g.state().tick == 29);
     CHECK(g.state().apacheActive && !g.state().apacheReady && g.state().airstrikeReady);
+    CHECK(g.state().readyStreakDevice() == Device::None);
     int apacheShots = 0;
     for (int i = 0; i < 1600; ++i) {
         g.step({});
@@ -325,6 +334,7 @@ void testStreakDevices(const Assets& assets) {
         apacheShots += count(g, EventKind::ApacheAttack);
     }
     CHECK(apacheShots > 0);
+    CHECK(g.state().readyStreakDevice() == Device::Laptop);
     std::printf("Airstrike delivered %d impacts and Apache launched at tick 29, retaining player view through %d rounds.\n",
         blasts, apacheShots);
 }
@@ -360,7 +370,9 @@ void testStreakRewards(const Assets& assets) {
         }
         if (thresholds[i] == 3) {
             CHECK(g.state().uavSeconds > 28 && !g.state().radarContact);
-            ticks(g, 255);
+            ticks(g, 92); // Already waited 86 ticks after the kill.
+            CHECK(g.state().rival.health == 0);
+            ticks(g, 3);
             CHECK(g.state().rival.health > 0 && g.state().radarContact);
             const float remaining = g.state().uavSeconds;
             g.pause();
@@ -425,7 +437,9 @@ void testFreeForAll(const Assets& assets) {
     CHECK(g.state().killNotice.remaining > 0);
     CHECK(g.state().secondRival.health == 0 && g.state().rival.health > 0);
     CHECK(g.state().radarContact && !g.state().secondRadarContact && g.state().uavSeconds > 29);
-    ticks(g, 310);
+    ticks(g, 298);
+    CHECK(g.state().secondRival.health == 0);
+    ticks(g, 3);
     CHECK(g.state().secondRival.health > 0 && g.state().secondRadarContact);
     CHECK(g.state().killNotice.remaining == 0);
 

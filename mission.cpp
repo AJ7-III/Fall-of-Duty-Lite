@@ -4,6 +4,7 @@
 #include "campaign_voice_timing.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -923,7 +924,7 @@ void MissionController::updateOverwatch(Snapshot& snap, double dt, bool playerFi
                 break;
             }
         }
-        setObjective("BREAK OUT ONTO SOUTH BOULEVARD", "CLEAR THE CRASH SITE - TAP SWAP TO MP44");
+        setObjective("BREAK OUT ONTO SOUTH BOULEVARD", "CLEAR THE CRASH SITE");
         setRadio(cleanOpener ? Line::DeltaCleanBreach
                              : spotted ? Line::DeltaDetectedBreach
                                        : Line::DeltaAdvanceBreach,
@@ -2639,7 +2640,7 @@ void MissionController::enterIncoming(MissionHost& host) {
     state_.flagshipBeam = false;
     phaseTime_ = 0;
     saveCheckpoint(MissionCheckpoint::Extraction);
-    setObjective("REGROUP AT THE NORTH LZ", "CHECKPOINT SAVED / MOVE TO THE FOUR FLARES");
+    setObjective("REGROUP AT THE NORTH LZ", "CHECKPOINT REACHED / MOVE TO THE FOUR FLARES");
     setRadio(Line::DustoffInbound, 3.4f, host);
 }
 
@@ -2931,8 +2932,7 @@ void MissionController::checkPhaseTransitions(Snapshot& snap, double dt, Mission
             }
             const int secs = int(std::ceil(evacTimer_));
             char sub[64];
-            std::snprintf(sub, sizeof(sub), snap.apacheReady ? "EVAC IN %d:%02d  /  UP: CALL APACHE" : "EVAC IN %d:%02d",
-                          secs / 60, secs % 60);
+            std::snprintf(sub, sizeof(sub), "EVAC IN %d:%02d", secs / 60, secs % 60);
             setObjective("HOLD THE NORTH TOWN LZ", sub);
         }
         state_.evacSeconds = float(evacTimer_);
@@ -3142,12 +3142,19 @@ void MissionController::stepSimulation(Snapshot& snap, const Input& input, doubl
 }
 
 void MissionController::publish(std::shared_ptr<const MissionSnapshot>& target) {
-    // Reuse the existing published buffer in-place (zero per-tick heap allocations) unless
-    // external callers still hold an older Snapshot copy (copy-on-write safety).
+    // The handheld keeps one frame ready and another in the renderer. Reuse retired
+    // buffers once their readers let go, and allocate if more snapshots are held.
     const long expectedRefs = (target && target.get() == published_.get()) ? 2 : 1;
-    if (!published_ || published_.use_count() > expectedRefs) {
-        published_ = std::make_shared<MissionSnapshot>();
+    if (published_ && published_.use_count() > expectedRefs) {
+        const auto spare = std::find_if(retiredSnapshots_.begin(), retiredSnapshots_.end(), [](const auto& snapshot) {
+            return !snapshot || snapshot.use_count() == 1;
+        });
+        if (spare != retiredSnapshots_.end()) published_.swap(*spare);
+        else published_.reset();
     }
+    if (!published_) published_ = std::make_shared<MissionSnapshot>();
+    // A renderer on another core may have just released the last outside reference.
+    std::atomic_thread_fence(std::memory_order_acquire);
     *published_ = state_;
     for (size_t i = 0; i < agents_.size(); ++i) {
         const auto& a = agents_[i];

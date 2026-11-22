@@ -12,7 +12,7 @@ namespace fod {
 class ReplayTrace {
 public:
     bool load(const char* path, std::string& error, ArenaExtent extent = {});
-    void begin(App& app);
+    void begin(App& app, bool withAudio = true);
     bool step(App& app);
     bool campaign() const { return campaignStart_ != CampaignStart::None; }
     size_t length() const { return inputs_.size(); }
@@ -22,6 +22,7 @@ public:
 private:
     enum class CampaignStart { None, Breakout, LandingZone, Timberline, Array, ArrayFinale, Scout };
     CampaignStart campaignStart_ = CampaignStart::None;
+    bool withAudio_ = true;
 
     struct Draw {
         uint32_t tick = 0;

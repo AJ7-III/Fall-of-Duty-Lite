@@ -142,7 +142,8 @@ bool ReplayTrace::supply(void* data, uint32_t tick, const char* site, double& va
     return false;
 }
 
-void ReplayTrace::begin(App& app) {
+void ReplayTrace::begin(App& app, bool withAudio) {
+    withAudio_ = withAudio;
     at_ = firstDraw_ = missingDraws_ = 0;
     for (auto& draw : draws_) draw.used = false;
     app.game.setRandomHook(draws_.empty() ? nullptr : &supply, this);
@@ -156,16 +157,18 @@ void ReplayTrace::begin(App& app) {
         app.game.start(seed_, difficulty_, opponent_);
         app.game.setupFixture(fixture_);
     }
-    app.audio.setVolume(app.settings().volume);
-    app.audio.stopSpeech();
-    app.audio.pauseSpeech(false);
-    app.routeAudio();
+    if (withAudio_) {
+        app.audio.setVolume(app.settings().volume);
+        app.audio.stopSpeech();
+        app.audio.pauseSpeech(false);
+        app.routeAudio();
+    }
 }
 
 bool ReplayTrace::step(App& app) {
     if (at_ >= inputs_.size()) return false;
     app.game.step(inputs_[at_++]);
-    app.routeAudio();
+    if (withAudio_) app.routeAudio();
     return true;
 }
 

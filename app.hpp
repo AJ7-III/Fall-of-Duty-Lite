@@ -50,7 +50,8 @@ struct MenuState {
     LaunchAction pendingLaunch = LaunchAction::None, loadedLaunch = LaunchAction::None;
     MenuScreen screen = MenuScreen::Home;
     bool coOpFromCampaign = false;
-    CampaignProgress progress{};
+    CampaignProgress progress{}, storedProgress{};
+    bool chapterSaved = false;
     bool compact = false, voice = true, editing = false, campaign = false, saveFailed = false;
 #ifdef FOD_LOCAL_DUEL
     MenuControls controls = MenuControls::Default;
@@ -76,9 +77,13 @@ struct MenuState {
                loadedLaunch == other.loadedLaunch && selectedArena == other.selectedArena && pendingLaunch == other.pendingLaunch &&
                compact == other.compact && voice == other.voice && editing == other.editing &&
                campaign == other.campaign && screen == other.screen && progress.next == other.progress.next &&
-               progress.coOp == other.progress.coOp && saveFailed == other.saveFailed;
+               progress.coOp == other.progress.coOp && saveFailed == other.saveFailed &&
+               storedProgress.next == other.storedProgress.next && storedProgress.coOp == other.storedProgress.coOp &&
+               chapterSaved == other.chapterSaved;
     }
 };
+
+void campaignQuitHint(const CampaignProgress& stored, char* text, size_t size);
 
 // The composed menu can stay on screen until the match, settings, or overlays change.
 struct MenuFrameKey {

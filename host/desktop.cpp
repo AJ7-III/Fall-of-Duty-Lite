@@ -115,6 +115,7 @@ std::optional<fod::LaunchAction> runDesktop(const fod::Assets& assets, int initi
         dst.coOpFromCampaign = carry->coOpFromCampaign;
         dst.selection = carry->selection;
         dst.progress = carry->progress;
+        dst.storedProgress = carry->storedProgress;
         dst.saveFailed = carry->saveFailed;
         dst.lastRival = carry->lastRival;
         dst.callsign = carry->callsign;
@@ -167,9 +168,13 @@ std::optional<fod::LaunchAction> runDesktop(const fod::Assets& assets, int initi
     else std::fprintf(stderr, "SDL audio: %s\n", SDL_GetError());
     for (int i = 0; i < SDL_NumJoysticks() && !sdl.controller; ++i) sdl.openController(i);
     if (!carry || carry->controls == MenuControls::Default) app.settings().controls = sdl.controls;
+    // A keyboard shortcut changes the prompts during controller play. Clicking selects mouse aim.
+    auto aimControls = app.settings().controls;
+    const auto selectControls = [&](MenuControls controls) { aimControls = app.settings().controls = controls; };
+    DesktopPreferenceWriter preferences(preferencesPath(), app.settings());
     if (autoStart) {
         SDL_RaiseWindow(sdl.window);
-        if (wantsRelativeMouse(app.state().match, app.settings().controls, true)) {
+        if (wantsRelativeMouse(app.state().match, aimControls, true)) {
             SDL_SetRelativeMouseMode(SDL_TRUE);
         }
     }
@@ -184,16 +189,20 @@ std::optional<fod::LaunchAction> runDesktop(const fod::Assets& assets, int initi
 
     while (running) {
         SDL_Event event;
-        while (SDL_PollEvent(&event)) {
+        while (running && SDL_PollEvent(&event)) {
             switch (event.type) {
             case SDL_QUIT: running = false; break;
             case SDL_KEYDOWN: case SDL_KEYUP: {
-                const uint32_t action = key(event.key.keysym.scancode);
-                if (action && !event.key.repeat) {
-                    const bool down = event.type == SDL_KEYDOWN;
-                    transition(keys, edges, action, down);
-                    if (down && app.state().match != Match::Playing) app.settings().controls = MenuControls::Keyboard;
-                }
+                const auto scan = event.key.keysym.scancode;
+                const uint32_t action = key(scan);
+                if (event.key.repeat) break;
+                const bool down = event.type == SDL_KEYDOWN;
+                transition(keys, edges, action, down);
+                const bool movement = scan == SDL_SCANCODE_W || scan == SDL_SCANCODE_A ||
+                                      scan == SDL_SCANCODE_S || scan == SDL_SCANCODE_D;
+                if (down && app.state().match == Match::Playing && (action || movement))
+                    app.settings().controls = MenuControls::Keyboard;
+                else if (down && action) selectControls(MenuControls::Keyboard);
                 break;
             }
             case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: {
@@ -202,13 +211,13 @@ std::optional<fod::LaunchAction> runDesktop(const fod::Assets& assets, int initi
                 if (left && down && app.state().match != Match::Playing) {
                     touchX = int16_t(event.button.x);
                     touchY = int16_t(event.button.y);
-                    app.settings().controls = MenuControls::Keyboard;
+                    selectControls(MenuControls::Keyboard);
                 } else if (SDL_GetRelativeMouseMode()) {
                     const uint32_t action = left ? Fire : event.button.button == SDL_BUTTON_RIGHT ? Aim : 0u;
                     transition(mouseButtons, mouseEdges, action, down);
                 } else if (left && down && focused) {
                     // The first click takes control of the camera without firing.
-                    app.settings().controls = MenuControls::Keyboard;
+                    selectControls(MenuControls::Keyboard);
                 }
                 break;
             }
@@ -220,7 +229,7 @@ std::optional<fod::LaunchAction> runDesktop(const fod::Assets& assets, int initi
                 break;
             case SDL_CONTROLLERDEVICEADDED:
                 if (sdl.openController(event.cdevice.which) && app.state().match != Match::Playing) {
-                    app.settings().controls = sdl.controls;
+                    selectControls(sdl.controls);
                 }
                 break;
             case SDL_CONTROLLERDEVICEREMOVED:
@@ -228,7 +237,8 @@ std::optional<fod::LaunchAction> runDesktop(const fod::Assets& assets, int initi
                     SDL_GameControllerClose(sdl.controller);
                     sdl.controller = nullptr;
                     sdl.controllerId = -1;
-                    sdl.controls = app.settings().controls = MenuControls::Keyboard;
+                    sdl.controls = MenuControls::Keyboard;
+                    selectControls(sdl.controls);
                     controllerLost = true;
                     pad = edges = 0;
                 }
@@ -238,7 +248,7 @@ std::optional<fod::LaunchAction> runDesktop(const fod::Assets& assets, int initi
                     const uint32_t action = button(event.cbutton.button);
                     const bool down = event.type == SDL_CONTROLLERBUTTONDOWN;
                     transition(pad, edges, action, down);
-                    if (down && action) app.settings().controls = sdl.controls;
+                    if (down && action) selectControls(sdl.controls);
                 }
                 break;
             case SDL_CONTROLLERAXISMOTION:
@@ -249,10 +259,14 @@ std::optional<fod::LaunchAction> runDesktop(const fod::Assets& assets, int initi
                 if (event.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)
                     transition(pad, edges, Fire, event.caxis.value > triggerThreshold);
                 if (activePadAxis(sdl.controller, event.caxis.axis, event.caxis.value)) {
-                    app.settings().controls = sdl.controls;
+                    selectControls(sdl.controls);
                 }
                 break;
             case SDL_WINDOWEVENT:
+                if (event.window.event == SDL_WINDOWEVENT_CLOSE) {
+                    running = false;
+                    break;
+                }
                 if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
                     focused = false;
                     focusLost = true;
@@ -275,6 +289,7 @@ std::optional<fod::LaunchAction> runDesktop(const fod::Assets& assets, int initi
             default: break;
             }
         }
+        if (!running) break;
         const auto now = Clock::now();
         const double delta = std::chrono::duration<double>(now - previous).count();
         previous = now;
@@ -288,7 +303,7 @@ std::optional<fod::LaunchAction> runDesktop(const fod::Assets& assets, int initi
             const auto* held = SDL_GetKeyboardState(nullptr);
             input.moveX = float(held[SDL_SCANCODE_D]) - float(held[SDL_SCANCODE_A]);
             input.moveY = float(held[SDL_SCANCODE_W]) - float(held[SDL_SCANCODE_S]);
-            const bool mouseActive = wantsRelativeMouse(app.state().match, app.settings().controls, focused) &&
+            const bool mouseActive = wantsRelativeMouse(app.state().match, aimControls, focused) &&
                                      SDL_GetRelativeMouseMode();
             if (mouseActive) {
                 input.lookX = float(mouseX) * 0.0023f;
@@ -306,9 +321,13 @@ std::optional<fod::LaunchAction> runDesktop(const fod::Assets& assets, int initi
             const bool lostFocus = std::exchange(focusLost, false);
             input.disconnected = lostController || lostFocus || !focused;
             const auto old = app.state().match;
+            const bool inSettings = app.settings().screen == MenuScreen::Settings;
+            const bool editingCallsign = app.settings().editing;
             app.tick(input);
+            if (inSettings) preferences.finishEdit(app.settings(), editingCallsign);
             if (app.settings().pendingLaunch != LaunchAction::None) {
                 const auto action = app.settings().pendingLaunch;
+                preferences.save(app.settings());
                 if (carry) *carry = app.settings();
                 return action;
             }
@@ -317,7 +336,7 @@ std::optional<fod::LaunchAction> runDesktop(const fod::Assets& assets, int initi
                 ++matchRevision;
                 elapsed = 0;
             }
-            const auto capture = wantsRelativeMouse(app.state().match, app.settings().controls, focused) ? SDL_TRUE : SDL_FALSE;
+            const auto capture = wantsRelativeMouse(app.state().match, aimControls, focused) ? SDL_TRUE : SDL_FALSE;
             if (SDL_GetRelativeMouseMode() != capture) SDL_SetRelativeMouseMode(capture);
             if (!capture) mouseButtons = 0;
             edges = 0;
@@ -359,6 +378,7 @@ std::optional<fod::LaunchAction> runDesktop(const fod::Assets& assets, int initi
         SDL_RenderPresent(sdl.renderer);
         lastMenu = menuKey;
     }
+    preferences.save(app.settings());
     if (carry) *carry = app.settings();
     return LaunchAction::None;
 }

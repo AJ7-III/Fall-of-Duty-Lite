@@ -3,6 +3,7 @@
 #include "mission.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 namespace fod {
@@ -33,6 +34,14 @@ int cycleWidth(const std::array<int, N>& choices, int width, int direction) {
 #endif
 
 } // namespace
+
+void campaignQuitHint(const CampaignProgress& stored, char* text, size_t size) {
+    if (stored.available())
+        std::snprintf(text, size, "ON RELAUNCH / CONTINUE%s AT START OF %s",
+                      stored.coOp ? " CO-OP" : "", missionName(stored.next));
+    else
+        std::snprintf(text, size, "ON RELAUNCH / START AGAIN AT BRIAR HOUSE");
+}
 
 MenuOptions menuOptions(const MenuState& menu, Match match) {
     using A = MenuAction;
@@ -354,10 +363,15 @@ void App::leaveScreen() {
 
 void App::recordCampaignResult() {
     const auto& s = state();
+    menu_.chapterSaved = false;
     if (chapterReplay_ || s.match != Match::Results || !s.mission || !s.mission->campaign ||
         s.mission->phase != MissionPhase::Victory) return;
     menu_.progress = game.nextCampaignProgress();
     menu_.saveFailed = writeProgress_ && !writeProgress_(menu_.progress);
+    if (writeProgress_ && !menu_.saveFailed) {
+        menu_.storedProgress = menu_.progress;
+        menu_.chapterSaved = menu_.storedProgress.available();
+    }
 }
 
 void App::callsignInput(const Input& input) {

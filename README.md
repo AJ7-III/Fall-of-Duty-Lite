@@ -26,7 +26,7 @@
 
 Choose **Campaign → Solo Campaign** to play alone. On desktop, **Campaign → 2 Player Co-op** and **Local 2 Player → Campaign Co-op** open the same setup. Both gamepads join before the mission starts.
 
-Completing Briar House or Timberline saves the next mission, the family’s outcome, difficulty, party type, and elapsed campaign time. Choose the flight on the debrief to keep playing, or quit and choose **Campaign → Continue** on your next launch. A two-player save reads **Continue Co-op** and reopens the join screen. Each device has one campaign slot. Finishing a chapter in a new run replaces the previous save. Field checkpoints support retries during the current session.
+Completing Briar House or Timberline saves the next mission, the family’s outcome, difficulty, party type, and elapsed campaign time. Choose the flight on the debrief to keep playing, or quit and choose **Campaign → Continue** on your next launch. A two-player save reads **Continue Co-op** and reopens the join screen. Each device has one campaign slot. Finishing a chapter in a new run replaces the previous save. Field checkpoints support retries during the current session. The pause screen shows where Continue will take you after relaunch, and the debrief confirms a successful chapter save.
 
 In desktop co-op, two gamepads control two operatives in the same campaign. Alien patrols and reinforcements double, with room for up to eight active aliens. Player 1 handles scripted interactions and pilots the scout. Player 2 can fight independently and hold **L1 / LB** during the scout flight to reduce crosswind. A downed player rejoins near their partner after five seconds if the partner stays alive. If both go down, use the shared checkpoint retry on the results screen.
 
@@ -55,7 +55,7 @@ In desktop co-op, two gamepads control two operatives in the same campaign. Alie
 - **Branching outcomes:** If Nora is lost in Briar House, Delta-1 works from her notes through Timberline and The Array — without her jammer warnings — and the closing lines and epilogues reflect who made it out and whether the clearing survived.
 - **Campaign voices and subtitles:** The 104 recorded lines across Delta-1, Nora Marsh, Dustoff-1, Walt Marsh, and Ben Marsh are encoded in `assets/campaign-voices.fodv`. New Mission 3 exchanges appear as subtitles. Keep `campaign-voices.fodv` beside `fall-of-duty.fodp`. Subtitles remain active if the voice bank is missing or **Voices** is off.
 - **Tactical combat:** Enforcers lower their frontal guard before firing. Hit the exposed chest to interrupt a charging cannon. Scout drones sweep with scanners, and jammer drones hover while disrupting the emitter or dish. Blue plasma travels visibly downrange and briefly slows anyone it hits.
-- **Checkpoints & Rank S:** Checkpoints save at key transitions and restore civilian outcomes, kills, and time on retry. Rank S on Briar House requires all three civilians saved, zero checkpoint reloads, and a clear time under 5:00.
+- **Checkpoints & Rank S:** Field checkpoints restore civilian outcomes, kills, and time when you retry during a mission. Rank S on Briar House requires all three civilians saved, zero checkpoint reloads, and a clear time under 5:00.
 
 ---
 
@@ -117,6 +117,7 @@ build/host/fod_host --local-duel            # 2-player split-screen (two SDL gam
 ```
 
 - **Bot matches:** Choose **Bot Match** to start the lineup shown on the title. Choose **Change Match** for arena, Duel or Free-for-all, duel opponent, and difficulty. Results offer **Rematch**, **Change Match**, and **Main Menu**.
+- **Settings** remember your callsign, volume, voices, and separate solo and split-screen render sizes across launches. Command-line resolution overrides apply to that run.
 - **Display:** Solo defaults to **1280×720** on macOS and **400×225** on other desktops. Change **Render Size** under **Settings** on the title or pause screen, or pass `--mode 800`, `--mode 400`, or `--mode 320`. Pass `--look classic` for flat lighting and nearest-neighbor scaling, or `-DFOD_DESKTOP=OFF` to CMake for a headless CLI/test build without SDL2.
 - **Versus Duel:** Choose **Local 2 Player → Versus Duel**, pick an arena, and choose **Join Versus Duel**. Connect two SDL-compatible gamepads (an 8BitDo Pro 2 in Switch mode may appear as *Pro Controller*). Press **Start** or **+** on each pad to claim a seat, then press Player 1's confirm button (**B** on the Pro 2). First to ten wins; simultaneous 10–10 is a draw. Renders at 640×360 per view by default (use `--duel-resolution 400` or `--duel-resolution 800` to change).
 - **Local campaign co-op:** Connect two SDL-compatible gamepads. Press **Start** or **+** on each pad to join, then confirm on Player 1's pad. Either pad can pause the game. Rejoin and resume if a pad disconnects. In either split-screen mode, press Down while paused for Settings. Escape or Player 1’s Back button leaves the lobby, pause screen, or results and returns to setup.

@@ -204,7 +204,7 @@ int headless(const Assets& assets, ReplayTrace* trace, const Options& out, int w
     std::vector<uint16_t> color(renderFrames ? width * height : 0);
     std::vector<uint16_t> framebuffer(renderFrames ? 800 * 480 : 0);
     std::array<int16_t, 2 * audioHz / 30> pcm{};
-    if (trace) trace->begin(app);
+    if (trace) trace->begin(app, renderFrames);
     else if (out.chapter != MissionChapter::BriarHouse) app.startImmediate(true, out.chapter);
     const int frames = out.benchmark ? out.frames + out.warmup : trace ? int((trace->length() + 1) / 2) : 1;
     Samples timings;
@@ -217,7 +217,7 @@ int headless(const Assets& assets, ReplayTrace* trace, const Options& out, int w
     bool imageCaptured = false;
 
     for (int frame = 0; frame < frames; ++frame) {
-        const auto start = Clock::now();
+        const auto start = out.benchmark ? Clock::now() : Clock::time_point{};
         bool capture = false;
         for (int i = 0; trace && i < 2; ++i) {
             if (!trace->step(app)) {
@@ -231,12 +231,13 @@ int headless(const Assets& assets, ReplayTrace* trace, const Options& out, int w
                 imageCaptured = capture = true;
             }
         }
+        if (!render) continue;
         const auto simulated = Clock::now();
         app.audio.mix(pcm.data(), pcm.size() / 2);
         const Speaker speaker = app.audio.speaking();
         if (capture) imageSpeaker = speaker;
         const auto mixed = Clock::now();
-        if (render && (out.benchmark || frame == frames - 1)) {
+        if (out.benchmark || frame == frames - 1) {
             const auto& state = imageCaptured ? imageState : app.state();
             render->render(state, width, height, color.data(), out.benchmark);
             const auto rendered = Clock::now();
@@ -317,7 +318,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (trace.campaign()) buildBriarHouse(assets, BriarHouseMode::Invasion);
-    prepareCampaignVoices(assets, out.pack);
+    if (!out.trace || out.benchmark || out.image) prepareCampaignVoices(assets, out.pack);
     if (out.inspect) describeAssets(assets);
     if (out.trace || out.image) {
         if (out.benchmark || out.image) fod::optimizeShipBoxWorld(assets);
@@ -327,16 +328,15 @@ int main(int argc, char** argv) {
     if (out.inspect) return 0;
 #ifdef FOD_DESKTOP
     fod::optimizeShipBoxWorld(assets);
-    int splitWidth = out.splitWidth ? out.splitWidth : 640;
-#ifdef __APPLE__
-    constexpr int soloDefaultWidth = fod::desktopHdWidth;
-#else
-    constexpr int soloDefaultWidth = 400;
-#endif
+    const auto prefs = fod::desktop::readPreferences(fod::desktop::preferencesPath());
+    int splitWidth = out.splitWidth ? out.splitWidth : prefs.splitWidth;
     fod::MenuState carry{};
-    carry.desktopRenderWidth = out.width ? out.width : soloDefaultWidth;
+    carry.volume = prefs.volume;
+    carry.voice = prefs.voices;
+    carry.callsign = prefs.callsign;
+    carry.desktopRenderWidth = out.width ? out.width : prefs.soloWidth;
     carry.selectedArena = out.arena;
-    carry.progress = fod::desktop::readCampaign(fod::desktop::campaignPath());
+    carry.storedProgress = carry.progress = fod::desktop::readCampaign(fod::desktop::campaignPath());
     carry.selection = int(out.briarMode == BriarHouseMode::Invasion ? StartItem::Campaign : StartItem::BotMatch);
     bool autoStart = out.chapter != MissionChapter::BriarHouse;
     bool localCampaign = out.localCampaign, localDuel = out.localDuel;

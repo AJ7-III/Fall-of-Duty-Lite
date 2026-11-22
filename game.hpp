@@ -116,6 +116,12 @@ struct Snapshot {
     bool stabilizingScout = false;
 #endif
 
+    Device readyStreakDevice() const {
+        if (dead || device != Device::None) return Device::None;
+        if (apacheReady && !apacheActive) return Device::Transmitter;
+        return airstrikeReady ? Device::Laptop : Device::None;
+    }
+
     int leadingRivalScore() const { return rivalScore > secondRivalScore ? rivalScore : secondRivalScore; }
 };
 

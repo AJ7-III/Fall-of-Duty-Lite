@@ -59,6 +59,24 @@ void lookAt(Snapshot& snap, Vec3 eye, Vec3 focus, float fov) {
 
 } // namespace
 
+void MissionController::beginScoutFlightLeg() {
+    auto& view = state_.scout;
+    scout_.flightFrom = scout_.flightPosition;
+    scout_.progress = 0;
+    scout_.flightLateral = 0.f;
+    const Vec3 center = approachBeacon(legacyScout_, state_.operation.clearingBurned, view.beaconIndex);
+    const Vec3 course = center - scout_.flightFrom;
+    scout_.flightRange = length(course);
+    scout_.flightHeading = normalized(course);
+    scout_.flightRight = normalized(Vec3{scout_.flightHeading.z, 0, -scout_.flightHeading.x});
+    // The second and fourth gates require opposite turns across the automatic flight path.
+    scout_.gateLateral = 0.f;
+    if (!legacyScout_ && view.beaconIndex == 1) scout_.gateLateral = 8.f;
+    if (!legacyScout_ && view.beaconIndex == 3) scout_.gateLateral = -8.f;
+    view.beacon = center + scout_.flightRight * scout_.gateLateral;
+    view.flightError = scout_.gateLateral;
+}
+
 void MissionController::startScoutOperation(Snapshot& snap, Vec3& position, float& yaw, MissionHost& host, bool retry) {
     state_.phase = MissionPhase::Operation;
     state_.introProgress = 1.f;
@@ -243,13 +261,12 @@ void MissionController::enterScoutStage(OperationStage stage, MissionHost& host)
         setRadio(op.clearingBurned ? Line::ScoutRoadLanding : Line::ScoutClearLanding, 3.8f, host, false, RadioStory);
         break;
     case OperationStage::ScoutFlight:
-        scout_.flightFrom = scout_.flightPosition = flightStart;
+        scout_.flightPosition = flightStart;
         scout_.chaseHeading = {};
-        scout_.flightLateral = 0;
         view.beaconIndex = 0;
         view.beaconCount = legacyScout_ ? std::size(northGlide) :
             op.clearingBurned ? std::size(southValleyGlide) : std::size(northValleyGlide);
-        view.beacon = approachBeacon(legacyScout_, op.clearingBurned, 0);
+        beginScoutFlightLeg();
         operationHasGoal_ = false;
         setObjective("FLY THE SCOUT TO DUSTOFF", "STEER LEFT OR RIGHT THROUGH THE APPROACH BEACONS");
         break;
@@ -651,20 +668,18 @@ void MissionController::stepScout(Snapshot& snap, const Input& input, double dt,
         break;
     case OperationStage::ScoutFlight: {
         state_.fade = 1.f - ease(t / .65);
-        const Vec3 course = view.beacon - scout_.flightFrom;
-        const float range = length(course);
-        const Vec3 heading = normalized(course);
-        const Vec3 right = normalized(Vec3{heading.z, 0, -heading.x});
+        const float range = scout_.flightRange;
+        const Vec3 heading = scout_.flightHeading;
         const float wind = (stabilizing ? .65f : 2.1f) * std::sin(float(t * .83 + view.beaconIndex) + .42f);
         scout_.flightLateral = std::clamp(scout_.flightLateral + (input.moveX * 5.5f + wind) * float(dt), -9.f, 9.f);
-        const bool aligned = std::abs(scout_.flightLateral) < 2.7f;
+        view.flightError = scout_.gateLateral - scout_.flightLateral;
+        const bool aligned = std::abs(view.flightError) < 2.7f;
         view.flightBank += (-input.moveX * .29f - view.flightBank) * float(1. - std::exp(-4. * dt));
         const float speed = 4.8f + std::clamp(input.moveY, 0.f, 1.f) * 2.2f;
         const double limit = aligned ? range : range * .92f;
         scout_.progress = std::min(scout_.progress + dt * speed, std::max(scout_.progress, limit));
-        scout_.flightPosition = scout_.flightFrom + heading * float(scout_.progress) + right * scout_.flightLateral;
+        scout_.flightPosition = scout_.flightFrom + heading * float(scout_.progress) + scout_.flightRight * scout_.flightLateral;
         snap.player.position = scout_.flightPosition;
-        view.flightError = -scout_.flightLateral;
         if (legacyScout_ || t <= dt) scout_.chaseHeading = heading;
         else scout_.chaseHeading += (heading - scout_.chaseHeading) * float(1. - std::exp(-5.4 * dt));
         const Vec3 chase = legacyScout_ ? heading : normalized(scout_.chaseHeading);
@@ -679,10 +694,7 @@ void MissionController::stepScout(Snapshot& snap, const Input& input, double dt,
                 const Vec3 at = disembark(pad(op.clearingBurned));
                 transfer(OperationStage::ScoutRecovery, at, bearing(at, pad(op.clearingBurned)));
             } else {
-                scout_.flightFrom = scout_.flightPosition;
-                scout_.progress = 0;
-                scout_.flightLateral = 0;
-                view.beacon = approachBeacon(legacyScout_, op.clearingBurned, view.beaconIndex);
+                beginScoutFlightLeg();
             }
         } else if (scout_.progress >= range * .89f && !aligned) {
             setObjective("CENTER ON THE APPROACH BEACON", view.flightError < 0 ? "STEER LEFT" : "STEER RIGHT");

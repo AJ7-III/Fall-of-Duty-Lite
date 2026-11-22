@@ -9,6 +9,7 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "esp_heap_caps.h"
@@ -256,9 +257,12 @@ bool sameSettings(const board::SavedSettings& x, const board::SavedSettings& y) 
 
 void publish(Live& live, bool marker) {
     Published current{live.app.state(), live.app.settings(), marker};
+    // Keep the old frame alive until after leaving the critical section.
+    std::shared_ptr<const fod::MissionSnapshot> previous;
     portENTER_CRITICAL(&live.lock);
     current.matchRevision = live.latest.matchRevision + (current.snapshot.match != live.latest.snapshot.match);
-    live.latest = current;
+    previous.swap(live.latest.snapshot.mission);
+    live.latest = std::move(current);
     portEXIT_CRITICAL(&live.lock);
 }
 
@@ -535,8 +539,12 @@ void runSimulation(Live& live, fod::ReplayTrace* replay) {
                 }
                 if (launch != LaunchDefault) {
                     auto err = board::writeSettings(fromMenu(app.settings()));
-                    if (err == ESP_OK && launch == LaunchContinue && app.settings().saveFailed &&
-                        !board::writeCampaign(app.settings().progress)) err = ESP_FAIL;
+                    auto& menu = app.settings();
+                    if (err == ESP_OK && launch == LaunchContinue && menu.saveFailed) {
+                        menu.saveFailed = !board::writeCampaign(menu.progress);
+                        if (menu.saveFailed) err = ESP_FAIL;
+                        else menu.storedProgress = menu.progress;
+                    }
                     if (err == ESP_OK) err = board::requestLaunch(launch);
                     if (err == ESP_OK) {
                         ESP_LOGI(tag, "restarting into %s", launchTitle(launch));
@@ -635,7 +643,7 @@ void gameplay() {
     fod::App app(assets, replay ? 0u : esp_random());
     toMenu(board::readSettings(), app.settings());
     if (!replay) {
-        app.settings().progress = board::readCampaign();
+        app.settings().storedProgress = app.settings().progress = board::readCampaign();
         app.setProgressWriter(board::writeCampaign);
         if (launch == LaunchContinue && app.settings().progress.available())
             app.queueLoadedLaunch(fod::LaunchAction::ContinueCampaign);

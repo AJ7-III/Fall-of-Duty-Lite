@@ -37,15 +37,16 @@ void checkOrientation(const Assets& assets) {
         std::vector<uint16_t> image(width * height);
         for (size_t i = 0; i < image.size(); ++i) image[i] = uint16_t(i * 53);
         for (const bool smooth : {false, true}) {
-            std::vector<uint16_t> landscape(800 * 480), native(480 * 800);
-            scaleWorld(image.data(), width, height, landscape.data(), false, smooth);
+            std::vector<uint16_t> landscape(800 * 480 + 2), native(480 * 800);
+            auto* pixels = landscape.data() + 1; // A framebuffer only requires RGB565 alignment.
+            scaleWorld(image.data(), width, height, pixels, false, smooth);
             scaleWorld(image.data(), width, height, native.data(), true, smooth);
             App app(assets);
-            drawHud(assets, app.state(), app.settings(), landscape.data(), false);
+            drawHud(assets, app.state(), app.settings(), pixels, false);
             drawHud(assets, app.state(), app.settings(), native.data(), true);
             for (size_t x = 0; x < 800; ++x) {
                 for (size_t y = 0; y < 480; ++y) {
-                    check(landscape[y * 800 + x] == native[x * 480 + 479 - y], "Rotated HUD or viewport pixel mismatch.");
+                    check(pixels[y * 800 + x] == native[x * 480 + 479 - y], "Rotated HUD or viewport pixel mismatch.");
                 }
             }
         }
@@ -189,6 +190,51 @@ void checkDesktopResolution(const Assets& assets) {
     campaign.tick(Input{0, 0, 0, 0, Confirm, Confirm});
     check(campaign.settings().pendingLaunch == LaunchAction::LocalCampaign,
           "Confirming 2 Player Co-op must launch the split-screen campaign.");
+}
+
+void checkDesktopPreferences(const Assets& assets) {
+    const auto path = std::filesystem::temp_directory_path() / ("fod-prefs-test-" + std::to_string(std::random_device{}()));
+    const desktop::DesktopPreferences defaults;
+    check(desktop::readPreferences(path) == defaults, "A fresh install must use the desktop defaults.");
+    App app(assets);
+    auto& menu = app.settings();
+    menu.screen = MenuScreen::Settings;
+    menu.desktopRenderWidth = 800;
+    desktop::DesktopPreferenceWriter solo(path, menu);
+    auto splitMenu = menu;
+    splitMenu.desktopRenderWidth = defaults.soloWidth;
+    splitMenu.splitRenderWidth = 800;
+    desktop::DesktopPreferenceWriter split(path, splitMenu);
+    menu.selection = menuOptions(menu, Match::Start).index(MenuAction::Volume);
+    app.tick(Input{0, 0, 0, 0, Left, Left});
+    menu.selection = menuOptions(menu, Match::Start).index(MenuAction::Voice);
+    app.tick(Input{0, 0, 0, 0, Confirm, Confirm});
+    menu.selection = menuOptions(menu, Match::Start).index(MenuAction::Callsign);
+    app.tick(Input{0, 0, 0, 0, Confirm, Confirm});
+    app.tick(Input{0, 0, 0, 0, Up, Up});
+    solo.finishEdit(menu, true);
+    check(desktop::readPreferences(path) == defaults, "Editing a callsign must leave the last confirmed settings on disk.");
+    app.tick(Input{0, 0, 0, 0, Confirm, Confirm});
+    solo.finishEdit(menu, true);
+    auto loaded = desktop::readPreferences(path);
+    check(loaded.volume == menu.volume && loaded.volume < defaults.volume && !loaded.voices &&
+              loaded.callsign == menu.callsign && loaded.callsign[0] == 'Q' &&
+              loaded.soloWidth == defaults.soloWidth && loaded.splitWidth == defaults.splitWidth,
+          "Confirming a callsign must save preferences without making launch overrides permanent.");
+    menu.selection = menuOptions(menu, Match::Start).index(MenuAction::Render);
+    app.tick(Input{0, 0, 0, 0, Left, Left});
+    app.tick(Input{0, 0, 0, 0, Left, Left});
+    app.tick(Input{0, 0, 0, 0, Back, Back});
+    solo.finishEdit(menu, false);
+    splitMenu.splitRenderWidth = 400;
+    check(split.save(splitMenu), "The split-screen render setting must save.");
+    loaded = desktop::readPreferences(path);
+    check(loaded.soloWidth == 320 && loaded.splitWidth == 400 && loaded.callsign == menu.callsign &&
+              loaded.volume == menu.volume && !loaded.voices,
+          "A session saving an independent preference must preserve fields changed since it opened.");
+    std::ofstream(path, std::ios::binary | std::ios::trunc).put('x');
+    check(desktop::readPreferences(path) == defaults, "An incomplete preferences file must use defaults.");
+    std::filesystem::remove(path);
 }
 #endif
 
@@ -392,6 +438,14 @@ void checkFreeForAllKillNotice(const Assets& assets) {
     check(noticeDrawn(Match::Results, 412), "Keep the deciding kill visible on the results screen.");
     snap.device = Device::Laptop;
     check(!noticeDrawn(Match::Playing, 54), "Keep the laptop controls clear of the kill notice.");
+    snap.deviceAmount = 1.f;
+    snap.killNotice = {};
+    std::fill(without.begin(), without.end(), 0);
+    std::fill(with.begin(), with.end(), 0);
+    drawHud(assets, snap, {}, without.data(), false);
+    snap.killConfirm = 1.f;
+    drawHud(assets, snap, {}, with.data(), false);
+    check(with == without, "A kill confirmation must also leave the laptop controls readable.");
 }
 
 void checkFreeForAllTrace(const Assets& assets, const char* path) {
@@ -1510,6 +1564,9 @@ void playArrayThroughMenu(App& app, const Assets& assets, const game_detail::Wor
     int roofHoverTicks = 0;
     bool groundWon = false, sawShipSilence = false;
     float groundSeconds = 0.f;
+    // In the standalone finale runs, wait at each offset gate before correcting course.
+    constexpr int holdTicks = 30 * 60;
+    std::array<int, 2> gateTicks{};
     for (int tick = 0; tick < 10 * 60 * 60 && estate.s().match == Match::Playing; ++tick) {
         const auto& m = estate.m();
         const auto stage = m.operation.stage;
@@ -1719,8 +1776,23 @@ void playArrayThroughMenu(App& app, const Assets& assets, const game_detail::Wor
             piloted |= m.scout.beaconIndex >= 2;
             if (m.scout.beaconIndex >= 1)
                 check(m.fade < .01f && !m.cinematic, "The cockpit fade must clear before the player reaches the first beacon.");
+            const int gate = m.scout.beaconIndex;
+            if (!fromMenu && (gate == 1 || gate == 3)) {
+                int& waited = gateTicks[gate / 2];
+                if (waited < holdTicks) {
+                    ++waited;
+                    d.step({});
+                    check(d.m().scout.beaconIndex == gate, "An offset gate must wait for the pilot to steer.");
+                    if (waited == holdTicks)
+                        check(std::string_view(d.m().subObjective) == (gate == 1 ? "STEER RIGHT" : "STEER LEFT"),
+                              "A pilot holding short must see the correct steering direction.");
+                    continue;
+                }
+            }
             Input in{};
-            in.moveX = std::clamp(m.scout.flightError / 1.25f, -1.f, 1.f);
+            const float error = m.scout.flightError;
+            if (fromMenu) in.moveX = std::clamp(error / 1.25f, -1.f, 1.f);
+            else if (std::abs(error) > .8f) in.moveX = std::copysign(1.f, error);
             in.moveY = 1.f;
             d.step(in);
         } else if (stage == OperationStage::ScoutRecovery) {
@@ -1732,6 +1804,8 @@ void playArrayThroughMenu(App& app, const Assets& assets, const game_detail::Wor
         }
     }
     const auto& done = estate.m();
+    check(fromMenu || (gateTicks[0] == holdTicks && gateTicks[1] == holdTicks),
+          "The scout must recover at both offset gates after flying hands-off.");
     if (done.phase != MissionPhase::Victory) {
         const auto p = estate.s().player.position;
         std::fprintf(stderr, "Scout stopped in stage %d at (%.1f, %.1f, %.1f): %s / %s. %s\n",
@@ -1756,6 +1830,7 @@ void playBriarHouse(const Assets& assets, const game_detail::World& world, game_
     using namespace game_detail;
     const auto point = [](float x, float y) { return Vec3{(x - 316) * .05f, 0.f, (212.5f - y) * .05f}; };
     App app(assets, 23);
+    app.setProgressWriter([](const CampaignProgress&) { return false; });
     auto& mission = app.game;
     const auto step = [&](const Input& input) {
         if (coOp) stepCampaign(mission, input, world, nav);
@@ -2056,6 +2131,18 @@ void playBriarHouse(const Assets& assets, const game_detail::World& world, game_
     if (!retries) {
         float previousTime = result.missionSeconds;
         if (coOp) app.recordCampaignResult();
+        char quitHint[64];
+        campaignQuitHint(app.settings().storedProgress, quitHint, sizeof(quitHint));
+        check(app.settings().saveFailed && !app.settings().chapterSaved && !app.settings().storedProgress.available() &&
+              std::string_view(quitHint).find("START AGAIN AT BRIAR HOUSE") != std::string_view::npos,
+              "A failed chapter save must preserve the disk resume destination while allowing play to continue.");
+        app.setProgressWriter([](const CampaignProgress&) { return true; });
+        app.recordCampaignResult();
+        campaignQuitHint(app.settings().storedProgress, quitHint, sizeof(quitHint));
+        check(app.settings().chapterSaved && !app.settings().saveFailed && app.settings().storedProgress.next == MissionChapter::Timberline &&
+              std::string_view(quitHint).find("AT START OF TIMBERLINE") != std::string_view::npos &&
+              (std::string_view(quitHint).find("CO-OP") != std::string_view::npos) == coOp,
+              "A successful save must identify the saved chapter and party on pause.");
         const auto boundary = app.settings().progress;
         check(boundary.available() && boundary.next == MissionChapter::Timberline && boundary.coOp == coOp &&
               boundary.seconds == previousTime && boundary.noraStayed && boundary.boarded == 2,
@@ -2081,9 +2168,16 @@ void playBriarHouse(const Assets& assets, const game_detail::World& world, game_
               resumed.mission->civiliansSaved == result.civiliansSaved && resumed.difficulty == boundary.difficulty,
               "Continue after relaunch must reproduce the first chapter's outcomes and time.");
         playTimberlineThroughMenu(app, assets, previousTime);
+        app.setProgressWriter([](const CampaignProgress&) { return false; });
+        app.recordCampaignResult();
+        check(app.settings().saveFailed && !app.settings().chapterSaved &&
+              app.settings().storedProgress.next == MissionChapter::Timberline && app.settings().progress.next == MissionChapter::Array,
+              "A failed overwrite must keep the previous chapter on disk and unlock the next chapter in this session.");
+        app.setProgressWriter([](const CampaignProgress&) { return true; });
         playArrayThroughMenu(app, assets, world, nav, previousTime);
         app.recordCampaignResult();
-        check(!app.settings().progress.available(), "A completed campaign must clear its Continue entry.");
+        check(!app.settings().progress.available() && !app.settings().storedProgress.available() && !app.settings().chapterSaved,
+              "A completed campaign must clear its Continue entry and the chapter save notification.");
         check(!mission.state().mission->nextMissionReady() && mission.state().mission->chapter == MissionChapter::Array,
               "The campaign must finish after The Array.");
     }
@@ -2327,6 +2421,26 @@ void checkBriarHouseMission(Assets& assets) {
                   opticalHud[140 * 800 + 400] != backdrop,
               "Thermal must use a wide clipped display and leave the center clear of optical crosshairs.");
 
+        const auto banner = [&] {
+            std::fill(opticalHud.begin(), opticalHud.end(), backdrop);
+            drawHud(assets, scope, {}, opticalHud.data(), false);
+            return std::vector<uint16_t>(opticalHud.begin() + 56 * 800, opticalHud.begin() + 92 * 800);
+        };
+        for (const auto stage : {OperationStage::Fight, OperationStage::Retreat}) {
+            mission->operation.stage = stage;
+            scope.killConfirm = 1.f;
+            const auto kill = banner();
+            for (bool* warning : {&mission->warningLock, &mission->friendlyFireWarn}) {
+                *warning = true;
+                const auto both = banner();
+                scope.killConfirm = 0.f;
+                check(both == banner() && both != kill, "A live danger warning must remain readable on a confirmed kill.");
+                *warning = false;
+                check(both != banner(), "The danger warning must draw its own banner.");
+                scope.killConfirm = 1.f;
+            }
+        }
+        scope.killConfirm = 0.f;
         mission->operation.stage = OperationStage::Pickup;
         mission->radioTimer = mission->tacticalCalloutTimer = 2.f;
         std::snprintf(mission->radioLine, sizeof(mission->radioLine), "DUSTOFF IS ON FINAL.");
@@ -2343,10 +2457,24 @@ void checkBriarHouseMission(Assets& assets) {
     const auto* firstPtr = app.state().mission.get();
     app.tick({});
     check(app.state().mission.get() == firstPtr, "Steady mission ticks must reuse the published MissionSnapshot without reallocating.");
-    const Snapshot savedCopy = app.state();
-    app.tick({});
-    check(app.state().mission.get() != savedCopy.mission.get(),
-          "Holding an external Snapshot copy must trigger copy-on-write so frozen snapshots stay immutable.");
+    {
+        const Snapshot rendering = app.state();
+        const float frozenTitle = rendering.mission->titleCard;
+        Snapshot latest = rendering;
+        app.tick({});
+        latest = app.state();
+        const auto* second = latest.mission.get();
+        app.tick({});
+        latest = app.state();
+        const auto* third = latest.mission.get();
+        check(firstPtr != second && firstPtr != third && second != third, "Live readers must retain separate frames.");
+        for (int i = 0; i < 8; ++i) {
+            app.tick({});
+            check(app.state().mission.get() == (i % 2 ? third : second), "Reuse retired buffers between published frames.");
+            latest = app.state();
+        }
+        check(rendering.mission->titleCard == frozenTitle, "Publishing must leave the renderer's snapshot immutable.");
+    }
 
     // Let the concussed wake-up intro run naturally through Delta-1's callouts into Overwatch.
     bool sawUnderAttack = false;
@@ -3695,6 +3823,7 @@ int main(int argc, char** argv) {
     checkComposedMenu();
 #ifdef FOD_LOCAL_DUEL
     checkDesktopResolution(assets);
+    checkDesktopPreferences(assets);
 #endif
     checkTouchAndReconnect(assets);
     checkFreeForAllMenu(assets);

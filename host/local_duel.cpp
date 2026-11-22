@@ -264,14 +264,20 @@ struct DuelOverlay {
         text(center + 64 * scale, top + scale, "P2", scale, accents[1]);
     }
 
-    void menu(int width, int height, bool started, const Snapshot& state, const DuelPads& pads, int second, Arena arena, bool saveFailed) {
+    void menu(int width, int height, bool started, const Snapshot& state, const DuelPads& pads, int second, Arena arena,
+              const MenuState& menuState) {
         const auto* mission = state.mission.get();
         const auto match = state.match;
         const int first = state.playerScore;
         const int scale = std::clamp(std::min(width / 350, height / 110), 1, 5);
         const int center = width / 2;
-        const int boxWidth = std::min(width - 12 * scale, (mission ? 205 : 173) * scale);
-        const int boxHeight = (mission ? 113 : 99) * scale;
+        char quitHint[64]{};
+        if (mission && started && match == Match::Paused)
+            campaignQuitHint(menuState.storedProgress, quitHint, sizeof(quitHint));
+        const int panelWidth = std::max(mission ? 205 : 173, textWidth(quitHint, 1) + 12);
+        const int boxWidth = std::min(width - 12 * scale, panelWidth * scale);
+        const bool showSaved = mission && match == Match::Results && mission->nextMissionReady() && menuState.chapterSaved;
+        const int boxHeight = ((mission ? 113 : 99) + (showSaved ? 11 : 0)) * scale;
         const int boxY = (height - boxHeight) / 2;
         const SDL_Rect box{center - boxWidth / 2, boxY, boxWidth, boxHeight};
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
@@ -293,16 +299,20 @@ struct DuelOverlay {
             if (match == Match::Results) {
                 char summary[52];
                 const int seconds = int(mission->missionSeconds);
-                if (saveFailed) std::snprintf(summary, sizeof(summary), "COULD NOT SAVE CAMPAIGN TO STORAGE");
-                else if (!won) std::snprintf(summary, sizeof(summary), "%s", mission->failReason);
+                if (!won) std::snprintf(summary, sizeof(summary), "%s", mission->failReason);
+                else if (menuState.saveFailed) std::snprintf(summary, sizeof(summary), "COULD NOT SAVE CAMPAIGN TO STORAGE");
                 else std::snprintf(summary, sizeof(summary), "%02d:%02d / FAMILY SAVED %d/%d",
                                    seconds / 60, seconds % 60, mission->civiliansSaved, mission->civiliansTotal);
                 if (summary[0]) {
                     const int size = std::clamp((box.w - 12 * scale) / textWidth(summary, 1), 1, scale);
-                    centered(center, y + 28 * scale, summary, size, won ? paper : alert);
+                    centered(center, y + 28 * scale, summary, size, won && !menuState.saveFailed ? paper : alert);
                 }
+                if (showSaved) centered(center, y + 39 * scale, "CAMPAIGN SAVED", scale, accents[0]);
             } else if (!started) {
                 centered(center, y + 28 * scale, "P1 LEADS / P2 PROVIDES COVER", scale, muted);
+            } else if (quitHint[0]) {
+                const int size = std::clamp((box.w - 12 * scale) / textWidth(quitHint, 1), 1, scale);
+                centered(center, y + 28 * scale, quitHint, size, muted);
             }
         } else if (!started) {
             centered(center, y, "VERSUS DUEL", scale + 1, paper);
@@ -317,7 +327,7 @@ struct DuelOverlay {
             centered(center, y, "PAUSED", scale + 1, paper);
             centered(center, y + 16 * scale, arenaLabel(arena), scale, muted);
         }
-        const int readyY = y + (mission ? 43 : 34) * scale;
+        const int readyY = y + ((mission ? 43 : 34) + (showSaved ? 11 : 0)) * scale;
         centered(center - 35 * scale, readyY, pads.joined(0) ? "P1 READY" : "P1 OPEN", scale, accents[0]);
         centered(center + 35 * scale, readyY, pads.joined(1) ? "P2 READY" : "P2 OPEN", scale, accents[1]);
         char hint[62];
@@ -365,6 +375,7 @@ public:
           pixels(size_t(sourceWidth) * (sourceWidth * 9 / 16)), width(sourceWidth), height(sourceWidth * 9 / 16),
           smooth(look == RenderLook::Enhanced), nextSeed(seed), stickSensitivity(stickSensitivity), chapter(chapter) {
         app.settings() = settings;
+        app.settings().chapterSaved = false;
         app.settings().screen = MenuScreen::Home;
         app.settings().campaign = bool(chapter);
         app.settings().splitRenderWidth = width;
@@ -477,7 +488,9 @@ public:
         else if (navigation.pressed && pads.joined(0)) app.settings().controls = pads.controls(0);
         if (started && before == Match::Paused && focused && !interrupted) {
             if (app.settings().screen == MenuScreen::Settings) {
+                const bool editingCallsign = app.settings().editing;
                 app.tick(navigation);
+                if (preferences) preferences->finishEdit(app.settings(), editingCallsign);
                 requested = true;
                 return;
             }
@@ -602,7 +615,7 @@ public:
             if (SDL_RenderCopy(renderer, textures[seat], nullptr, &rect) != 0) return false;
             if (started && !chapter) overlay.viewHud(rect, game.localView(seat), seat);
         }
-        if (!playing()) overlay.menu(w, h, started, first, pads, second.playerScore, assets.arena, app.settings().saveFailed);
+        if (!playing()) overlay.menu(w, h, started, first, pads, second.playerScore, assets.arena, app.settings());
         if (!chapter) overlay.score(w, margin, scoreScale, first.playerScore, second.playerScore);
         SDL_RenderPresent(renderer);
         requested = false;
@@ -610,6 +623,7 @@ public:
     }
 
     App app;
+    std::optional<DesktopPreferenceWriter> preferences;
     Game& game;
     DuelPads pads;
     bool running = true, requested = true, started = false, returnToTitle = false;
@@ -729,6 +743,7 @@ std::optional<bool> runSplitScreen(const Assets& assets, RenderLook look, int& w
         return std::nullopt;
     }
 
+    duel.preferences.emplace(preferencesPath(), duel.app.settings());
     SplitScreenLoop loop;
     while (duel.running) {
         if (!duel.pump()) break;
@@ -743,11 +758,13 @@ std::optional<bool> runSplitScreen(const Assets& assets, RenderLook look, int& w
         }
     }
     if (!duel.running) {
+        duel.preferences->save(duel.app.settings());
         width = duel.app.settings().splitRenderWidth;
         settings.voice = duel.app.settings().voice;
         settings.volume = duel.app.settings().volume;
         settings.callsign = duel.app.settings().callsign;
         settings.progress = duel.app.settings().progress;
+        settings.storedProgress = duel.app.settings().storedProgress;
         settings.saveFailed = duel.app.settings().saveFailed;
         return duel.returnToTitle;
     }
@@ -1026,6 +1043,8 @@ void testLocalDuelDesktop(const fod::Assets& assets, bool live, int width) {
                     width, width * 9 / 16, fps, frameMs[149], frameMs[284], missed, frameMs.size());
     }
     if (!live) {
+        const auto path = std::filesystem::temp_directory_path() / ("fod-split-prefs-" + std::to_string(std::random_device{}()));
+        duel.preferences.emplace(path, duel.app.settings());
         tap(replacement, SDL_CONTROLLER_BUTTON_START); tick();
         CHECK(duel.game.state().match == Match::Paused);
         tap(replacement, SDL_CONTROLLER_BUTTON_DPAD_DOWN); tick();
@@ -1036,6 +1055,8 @@ void testLocalDuelDesktop(const fod::Assets& assets, bool live, int width) {
         CHECK(duel.app.settings().volume == volume - 10);
         tap(replacement, SDL_CONTROLLER_BUTTON_B); tick();
         CHECK(duel.app.settings().screen == MenuScreen::Home && !duel.playing());
+        CHECK(readPreferences(path).volume == volume - 10);
+        std::filesystem::remove(path);
     }
     SDL_Event close{};
     close.type = SDL_WINDOWEVENT;
