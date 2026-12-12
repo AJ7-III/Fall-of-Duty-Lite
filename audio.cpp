@@ -127,6 +127,7 @@ void Mixer::startCampaignSpeech(CampaignVoiceCue cue) {
     if (!assets_.campaignVoices || id > campaignVoiceClipCount) return;
     const auto& bank = *assets_.campaignVoices;
     const auto& clip = bank.clips[id - 1];
+    if (!clip.frames) return; // No take yet: subtitle only.
     speech_.codes = bank.codes.get() + clip.offset;
     speech_.count += size_t(clip.frames) * clip.rateDivisor;
     speech_.decoder = {clip.predictor, clip.index};

@@ -76,7 +76,7 @@ The handheld target is the **Guition JC4880P443C_I_W** with a wired DualShock 4.
 
 Follow the [installation guide](INSTALL.md) or [build from source](BOARD.md#build-and-install). [Physical board testing is pending](BOARD.md#qualification-status).
 
-The [core pack](assets/fall-of-duty.fodp.json) includes subtitles. The optional [voice bank](assets/campaign-voices.fodv.json) adds 104 recorded lines in 3.38 MB, bringing the two files to 7.38 MB on SD.
+The [core pack](assets/fall-of-duty.fodp.json) includes subtitles. The optional [voice bank](assets/campaign-voices.fodv.json) adds 121 recorded lines in 3.92 MB, bringing the two files to 7.93 MB on SD.
 
 ## Project links
 

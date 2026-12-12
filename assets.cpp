@@ -707,7 +707,8 @@ bool Assets::loadCampaignVoices(const char* path, std::string& error) {
             clip.predictor = in.i16();
             clip.index = in.u8();
             clip.rateDivisor = in.u8();
-            if (!in.okay() || !clip.frames || clip.frames > audioHz * 30 || clip.offset != next || clip.index > 88 ||
+            // A zero-frame entry is a line that has no take yet. It plays as a subtitle.
+            if (!in.okay() || clip.frames > audioHz * 30 || clip.offset != next || clip.index > 88 ||
                 (clip.rateDivisor != 1 && clip.rateDivisor != 2) || clip.frames / 2 > bank->codeBytes - next ||
                 clip.frames * clip.rateDivisor != campaignVoiceFrames[i + 1])
                 return failed("Voice bank clip table is invalid.");

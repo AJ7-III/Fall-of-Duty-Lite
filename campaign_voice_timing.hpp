@@ -5,8 +5,8 @@
 
 namespace fod {
 
-inline constexpr uint64_t campaignVoiceFingerprint = 0x57fa28ed1d8c97fdULL;
-inline constexpr char campaignVoiceBuildMarker[] = "FODV:57fa28ed1d8c97fd";
+inline constexpr uint64_t campaignVoiceFingerprint = 0x61b0cbf84942a8a2ULL;
+inline constexpr char campaignVoiceBuildMarker[] = "FODV:61b0cbf84942a8a2";
 inline constexpr uint32_t campaignVoiceFrames[size_t(CampaignLine::Count)] = {
     0, // None
     52280, // DeltaWakeUp
@@ -113,6 +113,23 @@ inline constexpr uint32_t campaignVoiceFrames[size_t(CampaignLine::Count)] = {
     118560, // BenNoraIsSafe
     74880, // BenWhereIsNora
     71760, // BenWallWatched
+    132000, // NoraGuardPulse
+    103680, // ArrayNoraDishTest
+    119520, // ArrayDeltaDishTest
+    99120, // ArrayDeltaJammer
+    130320, // ArrayFleetRelay
+    95040, // ArrayWestRepeater
+    108480, // ArrayConsoleBreach
+    108000, // ArrayScoutSighted
+    113520, // ArrayScoutTag
+    102720, // ArrayNoraBoard
+    93120, // ArrayDeltaBoard
+    126000, // ScoutCargoCue
+    112560, // ArrayBridge
+    99840, // ArrayAutoReturn
+    107280, // ArrayManual
+    77280, // ScoutClearLanding
+    108960, // ScoutRoadLanding
     0, // CivilianLost
 };
 

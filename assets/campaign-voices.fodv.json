@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "fingerprint": "57fa28ed1d8c97fd",
-  "sha256": "031ce25d150a2c424401eb09876d30938a7764cd7536279fd906d377ec9f939e",
-  "storedBytes": 3379439,
+  "fingerprint": "61b0cbf84942a8a2",
+  "sha256": "190627540d5b5c4b2e7af7fd6fe1cf2fb215cead481da07b1081b1452b13cb93",
+  "storedBytes": 3923603,
   "clips": [
     {
       "id": "DeltaWakeUp",
@@ -939,6 +939,159 @@
       "sampleRate": 24000,
       "frames": 71760,
       "sourceSha256": "d4a629356cabb9d2f232321adf1c7898b1f7427905339ab0d61dc3e725033b3a"
+    },
+    {
+      "id": "NoraGuardPulse",
+      "speaker": "NORA MARSH",
+      "text": "WATCH THE DISH. EVERY PULSE OPENS THAT ENFORCER'S GUARD.",
+      "profile": "Direct",
+      "sampleRate": 24000,
+      "frames": 132000,
+      "sourceSha256": "1d2f08aedfe2ce5d1c31f76787341ad72a11b181f53b108adb203956da9abec2"
+    },
+    {
+      "id": "ArrayNoraDishTest",
+      "speaker": "NORA MARSH",
+      "text": "THE CONSOLE'S STILL UP. SEND A TEST PULSE AND WATCH THE NORTH WINDOW.",
+      "profile": "Direct",
+      "sampleRate": 24000,
+      "frames": 103680,
+      "sourceSha256": "5662514bbf1371f8e1359b27fe1561df5ae6e5de4ba3b95605f6645556ede3d0"
+    },
+    {
+      "id": "ArrayDeltaDishTest",
+      "speaker": "DELTA-1",
+      "text": "HER CONSOLE STILL HAS POWER. SEND A TEST PULSE AND WATCH THE NORTH WINDOW.",
+      "profile": "Radio",
+      "sampleRate": 12000,
+      "frames": 59760,
+      "sourceSha256": "9d28e0452e25d3d532451ccfb16d669d686e2c2ae42b87f984bf60c98502b168"
+    },
+    {
+      "id": "ArrayDeltaJammer",
+      "speaker": "DELTA-1",
+      "text": "WE LOST THE LINK. JAMMER ON THE EAST EAVES - GET OUTSIDE FOR A SHOT.",
+      "profile": "Radio",
+      "sampleRate": 12000,
+      "frames": 49560,
+      "sourceSha256": "951a162d70247d8b31fc75d516791616be96308ec5357e0fe56b1ddbec2de3f4"
+    },
+    {
+      "id": "ArrayFleetRelay",
+      "speaker": "DELTA-1",
+      "text": "THE DISH CAN REACH THEM. WE NEED A LANDING CODE. TRY THE RELAY AT THE EAST BEND.",
+      "profile": "Radio",
+      "sampleRate": 12000,
+      "frames": 65160,
+      "sourceSha256": "d753ec8d6413e793d207ff065b59f9f5ee65dc34b0be2482d35aaee9d1413cff"
+    },
+    {
+      "id": "ArrayWestRepeater",
+      "speaker": "DELTA-1",
+      "text": "GOOD COPY. LOAD THE CODE INTO OUR REPEATER ON THE WEST ROAD.",
+      "profile": "Radio",
+      "sampleRate": 12000,
+      "frames": 47520,
+      "sourceSha256": "0098685897b926f5532fd3a7dbd2991d68c208f223fb146fdb979a86cfaedd6b"
+    },
+    {
+      "id": "ArrayConsoleBreach",
+      "speaker": "DELTA-1",
+      "text": "THEY SAW THE REPEATER LIGHT UP. I'VE GOT CONTACT AT THE HOUSE. GET BACK HERE.",
+      "profile": "Radio",
+      "sampleRate": 12000,
+      "frames": 54240,
+      "sourceSha256": "3dfd699cc59a65670019638e2dd6595ae6889cdaa601a42bf4e93aa7bd5e685e"
+    },
+    {
+      "id": "ArrayScoutSighted",
+      "speaker": "DELTA-1",
+      "text": "SCOUT AT THE STONE WALL. IT'S PICKING UP STRAGGLERS. HAVE A LOOK.",
+      "profile": "Radio",
+      "sampleRate": 12000,
+      "frames": 54000,
+      "sourceSha256": "151279a43a87bef103dbfc29106da65dc7b610eeb31bcd850001f4dabef9513a"
+    },
+    {
+      "id": "ArrayScoutTag",
+      "speaker": "DELTA-1",
+      "text": "TIMBERLINE'S TAG STILL WORKS. STEP INTO THE BEAM AND HOLD SIGNAL.",
+      "profile": "Radio",
+      "sampleRate": 12000,
+      "frames": 56760,
+      "sourceSha256": "96a6917cc4f207ab9c54dca16d9d9caf7adb8113b8bd93a7d87384a681113a11"
+    },
+    {
+      "id": "ArrayNoraBoard",
+      "speaker": "NORA MARSH",
+      "text": "THE SCOUT KNOWS WHERE THEY CAME FROM. BRING IT BACK IN ONE PIECE, DELTA.",
+      "profile": "Direct",
+      "sampleRate": 24000,
+      "frames": 102720,
+      "sourceSha256": "229e327448eaa22baa82510d40fe1401e34ec7e67bf68954473904a68c2fc875"
+    },
+    {
+      "id": "ArrayDeltaBoard",
+      "speaker": "DELTA-1",
+      "text": "GET THAT SCOUT DOWN IN ONE PIECE. WE NEED ITS FLIGHT LOGS.",
+      "profile": "Radio",
+      "sampleRate": 12000,
+      "frames": 46560,
+      "sourceSha256": "0081ede74bb6583eed6b75011ba6541fad7e5173e896587c787cde5602dab8e8"
+    },
+    {
+      "id": "ScoutCargoCue",
+      "speaker": "DELTA-1",
+      "text": "THE CARGO CHUTES ANSWER THE SAME SIGNAL. SEND THAT CRATE LEFT. YOU GO RIGHT.",
+      "profile": "Radio",
+      "sampleRate": 12000,
+      "frames": 63000,
+      "sourceSha256": "844cd230bd4ecb1742117c719a35236d0ccfcd102b5d5f2523be0fdcbdb1f959"
+    },
+    {
+      "id": "ArrayBridge",
+      "speaker": "DELTA-1",
+      "text": "FLAGSHIP'S DOWN BEHIND THE RIDGE. GET TO THE HELM. LET'S BRING HER HOME.",
+      "profile": "Radio",
+      "sampleRate": 12000,
+      "frames": 56280,
+      "sourceSha256": "785f6249deb08a0250848c42d4a7bed92ef652e4ef35d593e3e676bc5c890dc9"
+    },
+    {
+      "id": "ArrayAutoReturn",
+      "speaker": "DELTA-1",
+      "text": "IT'S TAKING YOU TO THE FLAGSHIP. CUT THE RETURN LINK AT THE CHUTE'S WINCH.",
+      "profile": "Radio",
+      "sampleRate": 12000,
+      "frames": 49920,
+      "sourceSha256": "cc13977bfef11bb54ff588ec664b49985a9074e34e930baec2234d4543748fca"
+    },
+    {
+      "id": "ArrayManual",
+      "speaker": "DELTA-1",
+      "text": "THE LINK'S GONE. BACK TO THE HELM. SHE'S YOURS IF YOU CAN GET HER DOWN.",
+      "profile": "Radio",
+      "sampleRate": 12000,
+      "frames": 53640,
+      "sourceSha256": "47a1533e703e770162ef1ebe181e4471618ec9495803c99fef5249c9d2c2189c"
+    },
+    {
+      "id": "ScoutClearLanding",
+      "speaker": "DUSTOFF",
+      "text": "THE CLEARING'S YOURS, DELTA. PUT THAT THING DOWN BY THE WALL.",
+      "profile": "Radio",
+      "sampleRate": 12000,
+      "frames": 38640,
+      "sourceSha256": "2431a70771760d6c642dd15644e6203363744529e74f5421dabe99709e849cfb"
+    },
+    {
+      "id": "ScoutRoadLanding",
+      "speaker": "DUSTOFF",
+      "text": "THE CLEARING'S GONE. SOUTH ROAD IS OPEN. AIM FOR THE WARHORSE WRECK.",
+      "profile": "Radio",
+      "sampleRate": 12000,
+      "frames": 54480,
+      "sourceSha256": "ea25244cde3c15bae354fca98458f9ff81bbf1c4203fd53b6aaa32855e78fa9a"
     }
   ]
 }

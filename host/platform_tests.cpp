@@ -1020,6 +1020,32 @@ void checkCampaignSpeech() {
     fallback.mix(pcm.data(), 3);
     check(pcm[0] == 207 && pcm[2] == 311 && pcm[4] == 0,
           "Without the voice bank, campaign radio must retain its chirp.");
+
+    // A line whose take has not been recorded keeps its slot empty and plays only the chirp.
+    check(!bank->clips[size_t(CampaignLine::ArrayFleetRelay) - 1].frames, "The fixture expects an unrecorded line.");
+    mixer.playCampaignVoice({CampaignLine::ArrayFleetRelay, true});
+    mixer.mix(pcm.data(), 3);
+    check(pcm[0] == 207 && pcm[2] == 311 && pcm[4] == 0, "An unrecorded campaign line must play its chirp and then fall silent.");
+    mixer.playCampaignVoice({CampaignLine::ArrayFleetRelay, false});
+    mixer.mix(pcm.data(), 2);
+    check(pcm[0] == 0 && pcm[2] == 0 && mixer.speaking() == Speaker::None, "An unrecorded campaign line must stay silent.");
+}
+
+void checkCampaignVoiceBank(const char* packPath) {
+    std::string path(packPath);
+    const auto slash = path.find_last_of("/\\");
+    path = (slash == std::string::npos ? std::string() : path.substr(0, slash + 1)) + campaignVoiceFilename;
+    Assets assets;
+    std::string error;
+    check(assets.loadCampaignVoices(path.c_str(), error), "The checked-in campaign voice bank must match this build.");
+    size_t recorded = 0;
+    for (size_t i = 0; i < campaignVoiceClipCount; ++i) {
+        const auto& clip = assets.campaignVoices->clips[i];
+        check(clip.frames * clip.rateDivisor == campaignVoiceFrames[i + 1], "Voice bank frame counts must match the timing table.");
+        recorded += clip.frames != 0;
+    }
+    check(recorded >= 104 && assets.campaignVoices->clips[size_t(CampaignLine::DeltaWakeUp) - 1].frames,
+          "Every original campaign take must stay in the voice bank.");
 }
 
 void checkBriarHouse(Assets& assets) {
@@ -3923,6 +3949,7 @@ int main(int argc, char** argv) {
     checkSpeechVariety();
     checkAudioControlsWithFullQueue();
     checkCampaignSpeech();
+    checkCampaignVoiceBank(argv[1]);
     const auto stockSky = assets.sky;
     const auto stockAudio = assets.audio.size();
     checkBriarHouse(assets);

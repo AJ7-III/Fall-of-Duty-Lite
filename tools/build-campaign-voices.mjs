@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
@@ -22,9 +22,25 @@ const sourceDir = resolve(process.argv[3] ?? join(dirname(mappingPath), "raw"));
 const sources = JSON.parse(readFileSync(mappingPath, "utf8"));
 const inputHashes = new Set();
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
-if (Object.keys(sources).length !== voiced.length) throw new Error("Ingest map and dialogue catalog disagree.");
+const voicedIds = new Set(voiced.map((line) => line.id));
+const unknown = Object.keys(sources).filter((id) => !voicedIds.has(id));
+if (unknown.length) throw new Error(`Ingest map names lines that are not voiced in the catalog: ${unknown.join(", ")}.`);
+// Lines without a take get an empty slot and play as subtitles until one is ingested.
+const pending = voiced.filter((line) => !sources[line.id]).map((line) => line.id);
 
-const ffmpegPath = process.env.FFMPEG || "ffmpeg";
+// Prefer FFMPEG, then PATH, then the FFmpeg bundled in the local voice tools environment.
+function findFfmpeg() {
+  if (process.env.FFMPEG) return process.env.FFMPEG;
+  if (spawnSync("ffmpeg", ["-version"]).status === 0) return "ffmpeg";
+  const site = join(root, "out", "campaign-voice-tools", "lib");
+  for (const python of existsSync(site) ? readdirSync(site) : []) {
+    const binaries = join(site, python, "site-packages", "imageio_ffmpeg", "binaries");
+    const bundled = existsSync(binaries) && readdirSync(binaries).find((name) => name.startsWith("ffmpeg-"));
+    if (bundled) return join(binaries, bundled);
+  }
+  return "ffmpeg";
+}
+const ffmpegPath = findFfmpeg();
 function decode(inputArgs, filters, rate, input) {
   const args = ["-v", "error", "-nostdin", ...inputArgs];
   if (filters.length) args.push("-af", filters.join(","));
@@ -89,7 +105,15 @@ let offset = 0;
 for (const [i, line] of voiced.entries()) {
   const { id, speaker, text, profile } = line;
   const source = sources[id];
-  if (!source || !source.filename || /[/\\]/.test(source.filename) || source.filename === "..") {
+  const entry = i * 12;
+  if (!source) {
+    table.writeUInt32LE(0, entry);
+    table.writeUInt32LE(offset, entry + 4);
+    table[entry + 11] = profile === "Radio" ? 2 : 1;
+    clips.push({ id, speaker, text, profile, sampleRate: profile === "Radio" ? 12000 : sourceRate, frames: 0, sourceSha256: null });
+    continue;
+  }
+  if (!source.filename || /[/\\]/.test(source.filename) || source.filename === "..") {
     throw new Error(`Missing or invalid source filename for ${id}.`);
   }
   const path = join(sourceDir, source.filename);
@@ -108,7 +132,6 @@ for (const [i, line] of voiced.entries()) {
   levelSpeech(pcm, rate);
   const clip = encodeVoice(pcm);
   const divisor = sourceRate / rate;
-  const entry = i * 12;
   table.writeUInt32LE(clip.frames, entry);
   table.writeUInt32LE(offset, entry + 4);
   table.writeInt16LE(clip.predictor, entry + 8);
@@ -154,4 +177,5 @@ for (const [path, data] of [
   writeFileSync(temporary, bytes);
   renameSync(temporary, destination);
 }
-console.log(`Packed ${clips.length} campaign takes into ${bank.length.toLocaleString()} bytes (${fingerprint}).`);
+console.log(`Packed ${clips.length - pending.length} campaign takes into ${bank.length.toLocaleString()} bytes (${fingerprint}).`);
+if (pending.length) console.log(`${pending.length} lines have no take yet and play as subtitles: ${pending.join(", ")}.`);

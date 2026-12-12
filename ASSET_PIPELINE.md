@@ -49,7 +49,14 @@ The pack holds RGB565 textures, a luminance sky cubemap, original character mesh
 node tools/build-campaign-voices.mjs
 ```
 
-The builder writes the mono IMA ADPCM bank, its manifest, and the 24 kHz frame counts used for deterministic subtitle timing. Radio takes are encoded at 12 kHz and direct speech at 24 kHz. The opener uses direct speech for Delta-1, who is in the room with the player. Build the application again after rebuilding the bank. Keep the sidecar beside the base pack on desktop and at the microSD root on handheld.
+A voiced row without an ingest entry keeps an empty slot in the bank and plays as a subtitle. To add takes, download them into one folder and run the ingest helper. Without a folder it lists the lines that still need a take. A file named after a line ID, such as `ArrayFleetRelay.mp3`, goes to that line and replaces any earlier take. Unrenamed ElevenLabs downloads are matched by voice and assigned oldest first to that speaker's open lines in catalog order. Use `--dry-run` to check the mapping first. The helper copies the takes into `.voice-sources/raw/`, updates `ingest.json`, and rebuilds the bank.
+
+```sh
+node tools/ingest-campaign-voices.mjs ~/Downloads/new-takes --dry-run
+node tools/ingest-campaign-voices.mjs ~/Downloads/new-takes
+```
+
+The builder uses `FFMPEG` when it is set, then `ffmpeg` on `PATH`, then the FFmpeg bundled in the local `out/campaign-voice-tools` environment. The builder writes the mono IMA ADPCM bank, its manifest, and the 24 kHz frame counts used for deterministic subtitle timing. Radio takes are encoded at 12 kHz and direct speech at 24 kHz. The opener uses direct speech for Delta-1, who is in the room with the player. Build the application again after rebuilding the bank. Keep the sidecar beside the base pack on desktop and at the microSD root on handheld.
 
 ## Capture a new browser baseline
 

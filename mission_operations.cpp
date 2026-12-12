@@ -351,6 +351,7 @@ void MissionController::enterStage(OperationStage stage, MissionHost& host) {
             operationGoal_ = console;
             operationHasGoal_ = true;
             setObjective("CALIBRATE THE ROOF DISH", "EAST CONSOLE / FACE THE NORTH WINDOW");
+            setRadio(noraHere ? Line::ArrayNoraDishTest : Line::ArrayDeltaDishTest, 3.6f, host, false, RadioStory);
             break;
         }
         operationGoal_ = rearDoor;
