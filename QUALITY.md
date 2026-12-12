@@ -6,6 +6,12 @@ The enhanced renderer uses texture mipmaps, 16-bit reciprocal-depth encoding, an
 
 The renderer blends neighboring texture detail levels based on how much surface each pixel covers. On large receding faces, it updates that estimate along short spans to keep the near end sharp and avoid harsh transitions in the distance. A row-buffer pass softens high-contrast diagonal steps in the world and viewmodel. The HUD is drawn afterward at display resolution.
 
+## Desktop campaign lighting
+
+The default Enhanced look builds the [sunset](docs/images/desktop-sunset.png) and Timberline skies when the campaign loads. Each sky uses six 256×256 faces. The [sky generator](host/campaign_art.inc) places clouds, stars and mountain ridges by direction so they join across face boundaries. The sun over Briar House and the Expo Center follows the same direction used to bake ground shadows.
+
+The [lighting table](light.cpp) shifts from cool skylight in shade to warm direct light. On faces, clothing and other rounded surfaces, the [renderer](render.cpp) softens the transition into shadow and blends nearby surface normals while keeping some of each facet visible. A view-dependent highlight picks out the silhouette. These highlights reuse the reflections pass. The handheld keeps its compact artwork and lighting.
+
 ## Daylight
 
 The enhanced renderer lights Ship Box with overcast daylight that it works out while the pack loads. It records the height span of the geometry in each 16 cm column of the yard, then traces a pale sun and the open sky across those columns. A roof leaves the air below it open, so the walk-through containers stay dim inside. Turf, kerbs, and floor slabs cast no shade.

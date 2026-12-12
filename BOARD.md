@@ -38,9 +38,10 @@ A missing, malformed or incompatible pack shows the recovery screen. Insert the 
 | L1 | Signal in Campaign |
 | Cross | Jump or confirm |
 | Circle | Tap crouch, hold prone, menu back |
-| Square | Reload |
+| Square | Reload or reset the Expo truck |
 | Triangle | Swap weapon |
-| D-pad up | Deploy the banked streak or close laptop |
+| D-pad up | Interact with items and vehicles, deploy a streak or close the laptop |
+| D-pad right | Equip or stow the Gravity Pulse |
 | D-pad | Navigate menus |
 | Options | Pause or resume |
 | Right stick and R2 on airstrike laptop | Move the cursor and mark the location |
@@ -73,7 +74,7 @@ Run `briar-breakout`, `briar-landing-zone` and `briar-finale` at both sizes for 
 
 - **`briar-breakout`.** Starts from the title and opens fire during overwatch.
 - **`briar-landing-zone`.** Starts at the extraction checkpoint and calls Apache during the hold.
-- **`briar-finale`.** Starts The Array at the rear door with the mothership's beam under the pointer and riflemen coming over the lawn. It is the heaviest campaign scene.
+- **`briar-finale`.** Replays the original rear-door finale at Briar House for comparison with earlier builds. It does not measure the Expo Center.
 
 Each file selects Invasion Briar House automatically. Use the `arena-built`, `renderer-ready`, and `replay-end` memory lines to compare internal RAM and PSRAM headroom. Record presentation misses and audio underruns with each capture.
 
@@ -107,6 +108,6 @@ The campaign adds its own checks. From Ship Box, choose **Campaign → Solo Camp
 - the breakout
 - the North Town Clearing hold, with Dustoff on the ground
 - a Timberline drop
-- the rear-door finale
+- the Expo Center stadium, including the generator truck and scout recovery
 
 After finishing Briar House, power-cycle at the debrief and choose **Campaign → Continue**. Check Nora’s outcome and elapsed campaign time at Timberline. Repeat for The Array and verify an in-session checkpoint retry. From the title, start a Briar House free-for-all through **Change Match**, finish it, return to **Main Menu**, and launch Campaign. Check the same path using touch and the D-pad.

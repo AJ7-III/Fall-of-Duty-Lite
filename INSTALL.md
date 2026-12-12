@@ -17,14 +17,18 @@ cd firmware
 python -m esptool --chip esp32p4 --port "$FOD_PORT" --before default_reset --after hard_reset write_flash @flash_args
 ```
 
+These controls apply to the current source build. The packaged campaign preview predates the Expo truck and Gravity Pulse.
+
 | DualShock 4 | Action |
 | --- | --- |
 | Left stick, right stick | Move, look |
 | L3 | Sprint |
 | L2, R2 | Aim, fire |
+| L1 | Signal for campaign objectives |
 | Cross, Circle | Jump or confirm, tap crouch or hold prone |
-| Square, Triangle | Reload, swap weapon |
-| D-pad up | Use banked streak or put away the laptop |
+| Square, Triangle | Reload or reset the truck, swap weapon |
+| D-pad up | Interact with items and vehicles, use a streak or close the laptop |
+| D-pad right | Equip or stow the Gravity Pulse |
 | D-pad and Options | Navigate, pause or resume |
 | Right stick and R2 with laptop out | Move the cursor and mark the airstrike |
 
