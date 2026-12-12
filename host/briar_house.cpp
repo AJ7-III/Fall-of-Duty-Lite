@@ -3545,8 +3545,6 @@ void finalizeProceduralMesh(Mesh& mesh) {
     mesh.triangles.shrink_to_fit();
 }
 
-#include "expo_art.inc"
-
 void buildScoutCargo(Mesh& mesh, uint16_t firstMat) {
     const auto mat = [firstMat](Surface s) { return uint16_t(firstMat + s); };
     MeshWriter w{mesh};
@@ -3688,15 +3686,34 @@ public:
         tri(c, a, tip, inside, mat);
     }
 
-private:
+    // Indexed strips can cross animation groups. The vertex on each side
+    // of the strip belongs to just one group, even at a moving joint.
+    void panel(uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint16_t mat) {
+        if (!triangles_) return;
+        triangles_->push_back({a, c, b, mat, -1});
+        triangles_->push_back({a, d, c, mat, -1});
+    }
+    template<size_t N>
+    void cap(const std::array<uint32_t, N>& rim, Vec3 tip, uint16_t mat, bool reverse = false) {
+        const auto center = push(tip);
+        if (!triangles_) return;
+        for (size_t i = 0; i < N; ++i) {
+            const auto a = rim[i], b = rim[(i + 1) % N];
+            triangles_->push_back(reverse ? Triangle{a,b,center,mat,-1} : Triangle{b,a,center,mat,-1});
+        }
+    }
     uint32_t push(Vec3 at) {
         vertices_.push_back({at, float(part), float(group)});
         return uint32_t(vertices_.size() - 1);
     }
+private:
     std::vector<Vertex>& vertices_;
     std::vector<Triangle>* triangles_;
 };
 
+#ifndef ESP_PLATFORM
+#include "character_skin.inc"
+#endif
 #include "alien_art.inc"
 
 Vec3 writeCreature(CreatureWriter& w, const CreaturePose& q, uint16_t skin, uint16_t sinew, uint16_t tooth,
@@ -3732,8 +3749,25 @@ Vec3 writeCreature(CreatureWriter& w, const CreaturePose& q, uint16_t skin, uint
     // The face fills the front of the torso. Its perimeter, lips and throat share edges.
     const auto chestAt = [&](Vec3 p) { return Vec3{p.x * puff, hipY + p.y, p.z * puff}; };
     const Vec3 chest = chestAt({0, .53f, .07f});
-    w.tube({chestAt({0, -.13f, -.05f}), chestAt({0, .04f, -.03f}), chestAt({0, .30f, -.02f})},
-           {.20f, .31f, .29f}, {.14f, .21f, .19f}, 7, side, skin);
+#ifndef ESP_PLATFORM
+    skin::Pair hips{}, arms{};
+    if (detailed) {
+        ++w.part;
+        const auto waist = skin::contour(w, chestAt({0, .17f, -.03f}), .315f * puff, .204f);
+        hips = skin::hips(w, waist, chestAt({0, .026f, -.04f}), .375f, .211f, skin);
+        const auto ribs = skin::contour(w, chestAt({0, .365f, -.011f}), .402f * puff, .22f);
+        const auto crest = skin::contour(w, chestAt({0, .797f, -.015f}), .292f * puff, .192f);
+        skin::join(w, waist, ribs, skin);
+        arms = skin::shoulders(w, ribs, chestAt({0, .552f, -.016f}), .472f * puff, .24f, .187f, crest, skin);
+        const auto crown = skin::contour(w, chestAt({0, .853f, -.015f}), .176f, .119f);
+        skin::join(w, crest, crown, sinew);
+        w.cap(crown, chestAt({0, .872f, -.016f}), sinew);
+    } else
+#endif
+    {
+        w.tube({chestAt({0, -.13f, -.05f}), chestAt({0, .04f, -.03f}), chestAt({0, .30f, -.02f})},
+               {.20f, .31f, .29f}, {.14f, .21f, .19f}, 7, side, skin);
+    }
     const std::array<Vec3, 8> shell{{{-.37f, .79f, .19f}, {0, .83f, .26f}, {.37f, .79f, .19f},
         {.54f, .58f, .12f}, {.34f, .29f, .14f}, {0, .11f, .21f}, {-.34f, .29f, .14f}, {-.54f, .58f, .12f}}};
     const float open = .52f + .48f * q.jaw;
@@ -3798,16 +3832,24 @@ Vec3 writeCreature(CreatureWriter& w, const CreaturePose& q, uint16_t skin, uint
         const auto& leg = legs[l];
         const float s = l == 0 ? -1.f : 1.f;
         w.group = 2;
-        w.tube({leg.hip + Vec3{0, .07f, 0}, leg.hip, (leg.hip + leg.knee) * .5f, leg.knee,
-                (leg.knee + leg.ankle) * .5f, leg.ankle},
-               {.17f, .18f, .17f, .11f, .1f, .075f}, {.17f, .19f, .18f, .12f, .11f, .08f}, 6, ahead, skin);
+#ifndef ESP_PLATFORM
+        if (detailed) {
+            skin::leg(w, hips[l], s, leg.hip, leg.knee, leg.ankle, 1.72f, skin);
+        } else
+#endif
+        {
+            w.tube({leg.hip + Vec3{0, .07f, 0}, leg.hip, (leg.hip + leg.knee) * .5f, leg.knee,
+                    (leg.knee + leg.ankle) * .5f, leg.ankle},
+                   {.17f, .18f, .17f, .11f, .1f, .075f}, {.17f, .19f, .18f, .12f, .11f, .08f}, 6, ahead, skin);
+        }
         const Vec3 kneePlate = leg.knee + Vec3{s * .04f, .02f, .106f};
         const Vec3 bootPlate = leg.ankle + Vec3{s * .04f, .08f, .061f};
         w.tube({kneePlate, kneePlate + (bootPlate - kneePlate) * .50f, bootPlate},
                {.089f, .078f, 0}, {.042f, .048f, 0}, 5, side, sinew);
         // Broad clawed foot.
         const Vec3 heel = leg.ankle + Vec3{0, -.05f, -.07f};
-        const Vec3 ball{leg.ankle.x + s * .03f, .05f, leg.ankle.z + .2f};
+        const float toeY = detailed ? leg.ankle.y - .05f : .05f;
+        const Vec3 ball{leg.ankle.x + s * .03f, toeY, leg.ankle.z + .2f};
         w.tube({heel, leg.ankle + Vec3{0, -.04f, .06f}, ball, ball + Vec3{0, -.02f, .1f}},
                {.06f, .075f, .05f, 0}, {.08f, .11f, .09f, 0}, 5, up, sinew);
         for (int c = 0; c < 2; ++c) {
@@ -3852,18 +3894,39 @@ Vec3 writeCreature(CreatureWriter& w, const CreaturePose& q, uint16_t skin, uint
         w.group = armored && a == 0 ? 1 : 0;
         Vec3 shoulder, elbow, wrist;
         armJoints(a, shoulder, elbow, wrist);
-        w.tube({shoulder, shoulder + (elbow - shoulder) * .45f, elbow, elbow + (wrist - elbow) * .4f, wrist},
-               {.14f, .14f, .1f, .11f, .07f}, {.13f, .13f, .095f, .1f, .065f}, 6, ahead, skin);
         const Vec3 dir = normalized(wrist - elbow);
         const Vec3 knuckle = wrist + dir * .12f;
         if (a == 1) grip = wrist + dir * .075f + Vec3{0, .028f, 0};
         const Vec3 across = normalized(cross(dir, up)) * s;
-        w.tube({wrist, knuckle}, {.075f, .07f}, {.04f, .04f}, 5, across, sinew);
-        for (int c = 0; c < 4; ++c) {
-            const float spread = (c - 1.5f) * .04f;
-            const Vec3 root = knuckle + across * spread;
-            const Vec3 curl = dir * .12f + Vec3{0, -.06f - .015f * std::abs(c - 1.5f), 0} + across * (spread * .7f);
-            w.spike(root, root + curl + dir * .08f + Vec3{0, -.06f, 0}, across, .02f, tooth);
+#ifndef ESP_PLATFORM
+        if (detailed) {
+            const Vec3 upper = normalized(elbow - shoulder);
+            skin::Limb arm{w, arms[a], s, side * s};
+            arm.extend(chestAt({s * .49f, .557f, .055f}), side * s + upper * .48f, .198f, .185f, skin);
+            arm.extend(shoulder + (elbow - shoulder) * .46f, upper, .148f, .144f, skin);
+            arm.extend(shoulder + (elbow - shoulder) * .78f, upper, .117f, .114f, skin);
+            arm.extend(elbow, upper + dir, .104f, .103f, skin);
+            arm.extend(elbow + (wrist - elbow) * .33f, dir, .12f, .115f, skin);
+            const Vec3 thumb = a ? up : across;
+            arm.turnToward(thumb, .33f);
+            arm.extend(elbow + (wrist - elbow) * .60f, dir, .103f, .099f, skin);
+            arm.turnToward(thumb, .5f);
+            arm.extend(elbow + (wrist - elbow) * .84f, dir, .079f, .08f, skin);
+            arm.turnToward(thumb, 1.f);
+            arm.extend(wrist, dir, .067f, .068f, skin);
+            skin::hand(arm, wrist, a ? .93f : .42f + .23f * q.aim, sinew, tooth);
+        } else
+#endif
+        {
+            w.tube({shoulder, shoulder + (elbow - shoulder) * .45f, elbow, elbow + (wrist - elbow) * .4f, wrist},
+                   {.14f, .14f, .1f, .11f, .07f}, {.13f, .13f, .095f, .1f, .065f}, 6, ahead, skin);
+            w.tube({wrist, knuckle}, {.075f, .07f}, {.04f, .04f}, 5, across, sinew);
+            for (int c = 0; c < 4; ++c) {
+                const float spread = (c - 1.5f) * .04f;
+                const Vec3 root = knuckle + across * spread;
+                const Vec3 curl = dir * .12f + Vec3{0, -.06f - .015f * std::abs(c - 1.5f), 0} + across * (spread * .7f);
+                w.spike(root, root + curl + dir * .08f + Vec3{0, -.06f, 0}, across, .02f, tooth);
+            }
         }
         if (armored && a == 0) {
             const Vec3 mount = elbow + (wrist - elbow) * .54f + Vec3{0, .02f, 0};
@@ -4310,6 +4373,8 @@ void buildCivilian(Assets& assets, uint16_t firstMat) {
 #ifndef ESP_PLATFORM
 #include "campaign_art.inc"
 #endif
+#include "generator_truck.inc"
+#include "expo_art.inc"
 
 // A utility helicopter in two pieces: the airframe (groups 0 and 1, cabin and tail) and the
 // main rotor (group 2, centred on the mast head at y = 0). Built facing +z, wheels at y = 0.

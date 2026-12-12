@@ -49,14 +49,18 @@
 #endif
         if (m.scene()!=ArenaScene::Expo) return;
         const auto& c = m.expo;
-        const auto truck = orientation(c.truck + Vec3{0,.017f*std::sin(c.wheel*2),0},c.yaw,0,0);
+        const auto chassis = orientation(c.truck, c.yaw, 0, 0);
+        auto truck = chassis;
+        truck.origin.y += .017f * std::sin(c.wheel * 2) * std::min(1.f, std::abs(c.speed) * .25f);
         object(assets.generatorTruck, truck, 3);
         if (m.pip.found && !m.pip.visible)
             object(assets.hatchling,orientation(truck({0,2.38f,.18f}),c.yaw+pi,.02f,.19f*std::sin(time*5)),1);
         if (!c.ball.reset)
             object(assets.planetBall,orientation(c.ball.position,c.ball.heading,c.ball.roll,.27f),1);
-        for (float side : {-1.f,1.f}) for (float end : {-1.f,1.f})
-            object(assets.truckWheel, orientation(truck({side*.93f,.46f,end*1.46f}),c.yaw,c.wheel,0),.65f);
+        for (float side : {-1.f,1.f}) for (float end : {-1.f,1.f}) {
+            const Vec3 center = chassis({side * wheelOffset, tireRadius, end * axleOffset});
+            object(assets.truckWheel, orientation(center, c.yaw + (side < 0 ? pi : 0), side * c.wheel, 0), .65f);
+        }
         object(assets.expoDish, orientation(dish+Vec3{0,8,0},c.rotation,-.57f,0),7);
         if (!c.open || c.fracture>0) {
             auto t = orientation(wall,0,0,0);

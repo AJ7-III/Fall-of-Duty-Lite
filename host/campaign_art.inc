@@ -225,7 +225,8 @@ void writeCampaignHead(CreatureWriter& w, const HumanPose& pose, CampaignHuman p
 struct CampaignRig {
     HumanPose joints{};
     std::array<float, 2> bootRoll{};
-    float twist = 0;
+    float twist = 0, curl = 0;
+    bool cover = false;
 };
 
 Vec3 campaignKnee(Vec3 hip, Vec3 ankle, float side, float crouch) {
@@ -249,6 +250,8 @@ CampaignRig campaignRig(unsigned slot, CampaignHuman person, const CharacterDesi
     const bool cover = !military && slot >= campaignCover && slot < campaignFlinch;
     const bool flinch = !military && slot == campaignFlinch;
     const bool aim = person == CampaignHuman::Delta && slot == campaignAim;
+    result.cover = cover;
+    result.curl = military ? .96f : cover ? .14f : running ? .81f : flinch ? .60f : .37f;
     const float phase = moving ? float(slot - (running ? campaignRun : campaignWalk)) / campaignGaitPoses
                                : slot < campaignWalk ? float(slot) / campaignIdlePoses : .25f;
     const float cycle = phase * 2.f * pi;
@@ -320,6 +323,13 @@ CampaignRig campaignRig(unsigned slot, CampaignHuman person, const CharacterDesi
         }
         limb.hand = limb.wrist + normalized(limb.wrist - limb.elbow) * (military ? .069f : .084f);
     }
+    if (military) {
+        // Keep the supporting palm under the prop as the chest dips or turns.
+        auto& support = limbs[0];
+        const auto delta = support.hand - limbs[1].hand;
+        support.hand = limbs[1].hand + normalized({delta.x,.065f,delta.z}) * .278f + Vec3{0,.014f,0};
+        support.wrist = support.hand - normalized(support.hand - support.elbow) * .075f;
+    }
     return result;
 }
 
@@ -339,12 +349,24 @@ void writeCampaignPerson(CreatureWriter& w, const CampaignRig& rig, CampaignHuma
     const bool delta = person == CampaignHuman::Delta;
     const float coat = military || walt ? 1.12f : nora ? 1.02f : .96f;
 
-    w.tube({pelvis - up * .051f, pelvis, waist}, {.143f, .170f, .148f}, {.102f, .115f, .106f}, 12, right, m.pants);
+    ++w.part;
     const Vec3 hem = waist - up * (nora ? .112f : .071f);
-    w.tube({hem, waist, chest, shoulders, neck}, {.161f * coat, .159f * coat, .199f * coat, .204f * coat, .079f},
-           {.116f, .118f, .143f, .126f, .073f}, 12, right, m.jacket);
-    w.tube({hem, hem + (waist - hem) * .37f}, {.166f * coat, .167f * coat}, {.119f, .120f}, 12, right, m.seam, false);
-    w.tube({neck - up * .035f, neck + (head - neck) * .50f}, {.061f, .053f}, {.061f, .054f}, 10, right, m.skin);
+    const auto belt = skin::contour(w, hem - up * .006f, .154f * coat, .110f);
+    const auto hips = skin::hips(w, belt, pelvis, .191f, .115f, m.pants);
+    const auto edge = skin::contour(w, hem, .17f * coat, .121f);
+    const auto band = skin::contour(w, hem + up * .029f, .168f * coat, .12f);
+    const auto middle = skin::contour(w, waist, .162f * coat, .118f);
+    const auto ribs = skin::contour(w, chest - up * .017f, .195f * coat, .142f);
+    const auto collar = skin::contour(w, neck, .079f, .073f);
+    skin::join(w, belt, edge, m.seam);
+    skin::join(w, edge, band, m.seam);
+    skin::join(w, band, middle, m.jacket);
+    skin::join(w, middle, ribs, m.jacket);
+    const auto sleeves = skin::shoulders(w, ribs, shoulders - up * .046f, .198f * coat, .137f, .099f,
+                                         collar, m.jacket);
+    const auto throat = skin::contour(w, neck + (head - neck) * .46f, .054f, .054f);
+    skin::join(w, collar, throat, m.skin);
+    w.cap(throat, neck + (head - neck) * .63f, m.skin);
     w.tube({shoulders + (neck - shoulders) * .52f, neck + up * .012f}, {.115f, .076f}, {.084f, .078f},
            10, right, nora ? m.gear : m.seam, false);
 
@@ -412,15 +434,10 @@ void writeCampaignPerson(CreatureWriter& w, const CampaignRig& rig, CampaignHuma
         const float s = i == 0 ? -1.f : 1.f;
         const auto& arm = limbs[i];
         const Vec3 cuff = arm.elbow + (arm.wrist - arm.elbow) * .88f;
-        const Vec3 knuckle = mix(arm.wrist, arm.hand, .74f);
         const Vec3 wristDir = normalized(arm.hand - arm.wrist);
-        const Vec3 across = normalized(cross(wristDir, std::abs(wristDir.y) > .85f ? forwardDir : up));
         const uint16_t hands = military ? m.boot : m.skin;
         w.group = uint8_t(i == 0 ? CampaignPart::LeftLeg : CampaignPart::RightLeg);
-        w.tube({arm.hip + up * .032f, arm.hip, mix(arm.hip, arm.knee, .49f), arm.knee,
-                mix(arm.knee, arm.ankle, .53f), arm.ankle},
-               {.082f, .090f, .096f, .073f, .065f, .048f}, {.085f, .098f, .092f, .074f, .064f, .049f},
-               10, forwardDir, m.pants);
+        skin::leg(w, hips[i], s, arm.hip, arm.knee, arm.ankle, 1.f, m.pants);
         const Vec3 shoeDir{0, std::sin(rig.bootRoll[i]), std::cos(rig.bootRoll[i])};
         const Vec3 shoeUp{0, shoeDir.z, -shoeDir.y};
         const Vec3 sole = arm.toe - shoeUp * .019f;
@@ -434,22 +451,29 @@ void writeCampaignPerson(CreatureWriter& w, const CampaignRig& rig, CampaignHuma
                    {.019f, .034f, .022f}, 8, right, m.gear);
         }
         w.group = 0;
-        const Vec3 cap = arm.shoulder - right * (.095f * s) - up * .018f;
-        w.tube({cap, arm.shoulder, mix(arm.shoulder, arm.elbow, .30f), arm.elbow, cuff, arm.wrist},
-               {.040f * coat, .071f * coat, .076f * coat, .055f, .049f, .042f},
-               {.044f * coat, .073f * coat, .071f, .054f, .047f, .041f}, 10, forwardDir, m.jacket);
-        w.tube({cuff, arm.wrist}, {.049f, .046f}, {.047f, .044f}, 8, forwardDir, m.seam, false);
-        w.tube({arm.wrist, knuckle}, {.034f, .039f}, {.023f, .023f}, 8, across, hands);
-        for (const float f : {-1.5f, -.5f, .5f, 1.5f}) {
-            const Vec3 base = knuckle + across * (f * .016f);
-            w.tube({base, base + wristDir * (.024f - .005f * std::abs(f)), arm.hand + across * (f * .016f)},
-                   {.010f, .009f, .007f}, {.009f, .008f, .006f}, 5, across, hands, false);
-        }
-        w.tube({arm.wrist + across * (.024f * s), knuckle + across * (.043f * s),
-                arm.hand + across * (.030f * s)}, {.014f, .013f, .009f}, {.013f, .011f, .009f}, 6, across, hands, false);
+        const Vec3 upper = normalized(arm.elbow - arm.shoulder);
+        const Vec3 outward = right * s;
+        skin::Limb sleeve{w, sleeves[i], s, outward};
+        sleeve.extend(arm.shoulder + outward * (.009f * coat) - up * .018f, outward + upper * .31f,
+                      .09f * coat, .093f * coat, m.jacket);
+        sleeve.extend(mix(arm.shoulder, arm.elbow, .18f) + outward * .01f, outward * .55f + upper,
+                      .085f * coat, .076f * coat, m.jacket);
+        sleeve.extend(mix(arm.shoulder, arm.elbow, .34f), upper, .079f * coat, .072f * coat, m.jacket);
+        sleeve.extend(mix(arm.shoulder, arm.elbow, .79f), upper, .061f, .063f, m.jacket);
+        sleeve.extend(arm.elbow, upper + wristDir, .059f, .058f, m.jacket);
+        sleeve.extend(mix(arm.elbow, arm.wrist, .28f), wristDir, .059f, .056f, m.jacket);
+        const Vec3 thumb = rig.cover ? forwardDir * -1.f : cross(wristDir, right);
+        sleeve.turnToward(thumb, .33f);
+        sleeve.extend(mix(arm.elbow, arm.wrist, .58f), wristDir, .055f, .052f, m.jacket);
+        sleeve.turnToward(thumb, .5f);
+        sleeve.extend(cuff, wristDir, .05f, .047f, m.jacket);
+        sleeve.turnToward(thumb, 1.f);
+        sleeve.extend(arm.wrist, wristDir, .046f, .044f, m.seam);
+        sleeve.extend(arm.wrist + wristDir * .006f, wristDir, .028f, .027f, m.seam);
+        skin::hand(sleeve, arm.wrist, rig.curl, hands);
 
         if (military) {
-            const Vec3 armPatch = mix(arm.shoulder, arm.elbow, .39f) + right * (.075f * s);
+            const Vec3 armPatch = mix(arm.shoulder, arm.elbow, .39f) + right * (.086f * s);
             const Vec3 along = normalized(arm.shoulder - arm.elbow) * .044f;
             ++w.part;
             w.quad(armPatch - along - forwardDir * .035f, armPatch - along + forwardDir * .035f,

@@ -723,7 +723,7 @@ struct Renderer::Impl {
         }
         if (source.expo) {
             const auto& hall = *source.expo;
-            landscapeAlpha = std::max(landscapeAlpha, alphaCount(hall.world));
+            landscapeAlpha = std::max(landscapeAlpha, alphaCount(hall.world) + alphaCount(source.generatorTruck));
             chunks = std::max(chunks, hall.world.chunks.size());
             for (auto mesh : {&source.generatorTruck, &source.truckWheel, &source.expoDish,
                               &source.crystalWall, &source.fieldLamp, &source.supplyCase, &source.scoreSegment,
@@ -789,7 +789,8 @@ struct Renderer::Impl {
             buildMeshMips(source.desktopScout);
             for (const auto& person : source.campaignPeople) buildMeshMips(person.body);
             if (source.hasDesktopCampaignArt()) {
-                for (const auto* model : {&source.transportHelo, &source.alienTrooper, &source.alienRayGun,
+                for (const auto* model : {&source.generatorTruck, &source.truckWheel,
+                                          &source.transportHelo, &source.alienTrooper, &source.alienRayGun,
                                           &source.alienUplink, &source.alienDrone, &source.desktopAttackDrone,
                                           &source.desktopJammer})
                     buildMeshMips(*model);

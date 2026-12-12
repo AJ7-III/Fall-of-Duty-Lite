@@ -15,6 +15,7 @@ inline constexpr Vec3 field{0, 0, 12}, fair{26, 0, 22}, ridge{-26, 0, 33};
 inline constexpr Vec3 fieldApproach[]{{32, 42, -49}, {-10, 32, -38}, {-26, 22, -14}, {-14, 14, 5}, {0, 5, 12}};
 inline constexpr Vec3 fairApproach[]{{32, 42, -49}, {-10, 32, -38}, {6, 22, -16}, {21, 14, 2}, {26, 5, 22}};
 inline constexpr Vec3 lamps[]{{-12, 10, 2}, {12, 10, 2}, {-12, 10, 23}, {12, 10, 23}};
+inline constexpr float tireRadius = .46f, axleOffset = 1.46f, wheelOffset = .93f;
 inline constexpr float gateWidth = 2.45f;
 inline constexpr float ballRadius = .56f, sideline = 8.f, endLine = 11.f, goalHalfWidth = 2.75f;
 inline constexpr Vec3 kickoff{-3, ballRadius + .03f, field.z};

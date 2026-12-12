@@ -5,35 +5,7 @@ void expoProps(Assets& a, Builder& b) {
     const auto box = [&](Mesh& mesh, Vec3 center, Vec3 radius, Surface s) {
         MeshWriter{mesh}.box(center-radius, center+radius, m(s));
     };
-    auto& truck = a.generatorTruck;
-    box(truck, {0,.66f,0}, {1,.26f,2.23f}, CabinGreen);
-    box(truck, {0,1.05f,1.46f}, {.98f,.18f,.74f}, CabinGreen);
-    box(truck, {0,1.28f,.18f}, {.89f,.47f,.73f}, CarGlass);
-    box(truck, {0,1.81f,.18f}, {1,.07f,.82f}, CabinCream);
-    box(truck, {0,1.92f,.18f}, {.52f,.07f,.12f}, CargoAmber);
-    box(truck, {0,1.17f,-1.45f}, {.72f,.42f,.62f}, Brass);
-    box(truck, {0,1.61f,-1.45f}, {.77f,.06f,.66f}, CargoInset);
-    for (int k=-3; k<=3; ++k) box(truck, {k*.155f,1.24f,-2.09f}, {.042f,.21f,.02f}, Iron);
-    for (float side : {-1.f, 1.f}) {
-        box(truck, {side*.92f,1.06f,-1.36f}, {.08f,.22f,.86f}, CabinGreen);
-        box(truck, {side*.98f,.86f,0}, {.045f,.065f,2.18f}, RoadLine);
-        box(truck, {side*.73f,1,2.21f}, {.2f,.12f,.05f}, CabinLit);
-        box(truck, {side*.78f,.87f,-2.23f}, {.12f,.16f,.04f}, RedRunner);
-        for (float z : {-.53f,.9f}) box(truck, {side*.9f,1.33f,z}, {.055f,.45f,.055f}, CabinGreen);
-        box(truck, {0,.55f,side*2.23f}, {1.04f,.09f,.1f}, Steel);
-    }
-    MeshWriter wheel{a.truckWheel};
-    for (int i = 0; i < 12; ++i) {
-        const auto rim = [](int n) { return Vec3{0,.46f*std::cos(n*pi/6),.46f*std::sin(n*pi/6)}; };
-        const Vec3 u = rim(i), v = rim(i+1), dx{.17f,0,0};
-        wheel.quad(u-dx,v-dx,v+dx,u+dx,m(Tire));
-        for (float side : {-1.f,1.f}) {
-            const Vec3 x = dx*side;
-            const Vec3 p = side < 0 ? v : u, q = side < 0 ? u : v;
-            wheel.quad(x+p,x+q,x+q*.52f,x+p*.52f,m(Tire));
-            wheel.tri(x,x+p*.52f,x+q*.52f,m(i%3 ? Steel : Iron));
-        }
-    }
+    buildGeneratorTruck(a, b);
     // Parabolic reflector with a rolled lip, shadowed backing and central feed.
     MeshWriter dish{a.expoDish};
     const int sides = b.desktopDetail() ? 32 : 16;

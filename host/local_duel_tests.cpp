@@ -1,14 +1,17 @@
 #include "assets.hpp"
 #include "briar_house.hpp"
+#include "expo_data.hpp"
 #include "game.hpp"
 #include "game_data.hpp"
 #include "light.hpp"
 #include "npc_motion.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 using namespace fod;
 
@@ -24,6 +27,59 @@ void testLocalDuelDesktop(const Assets& assets, bool live, int width);
 void testLocalCampaignDesktop(const Assets& assets);
 
 namespace {
+// The body is one closed surface through both hips, shoulders and fingers.
+// Accessories (hair, shoes, armor etc.) can still have their own geometry.
+void checkCharacterSkin(const Mesh& mesh, size_t leg, size_t other) {
+    CHECK(leg < mesh.vertexCount() && other < mesh.vertexCount());
+    std::vector<std::vector<uint32_t>> edges(mesh.vertexCount());
+    for (const auto& t : mesh.triangles) {
+        CHECK(std::max({t.a,t.b,t.c}) < mesh.vertexCount());
+        edges[t.a].push_back(t.b);
+        edges[t.b].push_back(t.c);
+        edges[t.c].push_back(t.a);
+    }
+    std::vector<bool> seen(mesh.vertexCount());
+    std::vector<size_t> connected{leg};
+    seen[leg] = true;
+    Bounds bounds{mesh.position(leg),mesh.position(leg)};
+    for (size_t i = 0; i < connected.size(); ++i) {
+        const size_t a = connected[i];
+        bounds.include(mesh.position(a));
+        for (const auto b : edges[a]) {
+            // A missing reverse edge exposes an open seam. A duplicate
+            // indicates two panels folded over the same edge.
+            CHECK(b != a && std::count(edges[b].begin(),edges[b].end(),a) == 1);
+            if (seen[b]) continue;
+            seen[b] = true;
+            connected.push_back(b);
+        }
+    }
+    CHECK(seen[other]);
+    CHECK(bounds.min.y < .1f && bounds.max.y > 1.40f);
+    CHECK(bounds.min.x < -.24f && bounds.max.x > .24f);
+}
+
+void checkServiceTruck(const Assets& assets) {
+    using namespace mission_detail::expo;
+    const auto& body = assets.generatorTruck;
+    const auto& wheel = assets.truckWheel;
+    CHECK(!body.triangles.empty() && !wheel.triangles.empty());
+    CHECK(!body.chunks.empty() && !wheel.chunks.empty());
+    const auto& bounds = body.chunks.front().bounds;
+    CHECK(bounds.min.z < -axleOffset && bounds.max.z > axleOffset);
+    CHECK(bounds.min.x < -wheelOffset && bounds.max.x > wheelOffset);
+    float radius = 0;
+    for (const auto& v : wheel.vertices)
+        radius = std::max(radius, std::hypot(v.position.y, v.position.z));
+    CHECK(std::abs(radius - tireRadius) < .0001f);
+    for (const auto* mesh : {&body,&wheel}) {
+        for (const auto& t : mesh->triangles) {
+            CHECK(std::max({t.a,t.b,t.c}) < mesh->vertexCount());
+            CHECK(t.material < assets.materials.size());
+        }
+    }
+}
+
 void checkDesktopSky(const DesktopSky& sky) {
     constexpr int side = desktopSkyFaceSize;
     for (const auto& face : sky) CHECK(face.size() == side * side);
@@ -255,6 +311,8 @@ int main(int argc, char** argv) {
     testLocalDuelDesktop(assets, argc >= 3, width);
     if (argc == 2) {
         buildBriarHouse(assets, BriarHouseMode::Invasion);
+        checkServiceTruck(assets);
+        const size_t compactTruck = assets.generatorTruck.vertexCount();
         const size_t compactTrooper = assets.alienTrooper.vertexCount();
         const size_t compactEnforcer = assets.alienEnforcer.vertexCount();
         CHECK(assets.hatchling.vertexCount() && assets.planetBall.vertexCount());
@@ -266,6 +324,8 @@ int main(int argc, char** argv) {
         checkDesktopSky(assets.desktopDusk);
         checkDesktopSky(assets.desktopTimberlineSky);
         checkEveningLight(assets);
+        checkServiceTruck(assets);
+        CHECK(assets.generatorTruck.vertexCount() > compactTruck);
         CHECK(assets.alienTrooper.vertexCount() > compactTrooper);
         CHECK(assets.alienEnforcer.vertexCount() > compactEnforcer);
         CHECK(assets.alienEnforcer.vertexCount() > assets.alienTrooper.vertexCount());
@@ -273,6 +333,9 @@ int main(int argc, char** argv) {
         for (const bool heavy : {false, true}) {
             const Mesh& body = heavy ? assets.alienEnforcer : assets.alienTrooper;
             const auto& frames = heavy ? assets.alienEnforcerPoses : assets.alienTrooperPoses;
+            const auto legs = assets.alienLegs[heavy ? 1 : 0];
+            CHECK(legs.count && legs.end() <= body.vertexCount());
+            checkCharacterSkin(body, legs.first, heavy ? assets.alienGuardArmFirst : 0);
             CHECK(frames.size() == alienTotalPoses);
             for (const auto& pose : frames) {
                 CHECK(pose.vertexCount() == body.vertexCount());
@@ -293,18 +356,18 @@ int main(int argc, char** argv) {
             CHECK(!person.body.triangles.empty());
             CHECK(person.poses.size() == (role < CampaignHuman::Delta ? campaignPoseCount
                                        : role == CampaignHuman::Delta ? campaignAim + 1 : campaignCover));
-            for (const auto& pose : person.poses) CHECK(pose.posePositions.size() == person.body.vertexCount());
+            for (const auto& pose : person.poses) {
+                CHECK(pose.posePositions.size() == person.body.vertexCount());
+                for (const auto& p : pose.posePositions)
+                    CHECK(std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z));
+            }
+            checkCharacterSkin(person.body, person.regions[size_t(CampaignPart::LeftLeg)].first,
+                               person.regions[size_t(CampaignPart::RightLeg)].first);
             size_t previousEnd = 0;
             for (const auto part : {CampaignPart::LeftLeg, CampaignPart::RightLeg, CampaignPart::Head}) {
                 const auto region = person.regions[size_t(part)];
                 CHECK(region.count > 0 && region.first >= previousEnd && region.end() <= person.body.vertexCount());
                 previousEnd = region.end();
-                for (const auto& pose : person.poses) {
-                    for (size_t v = region.first; v < region.end(); ++v) {
-                        const Vec3 p = pose.posePositions[v];
-                        CHECK(std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z));
-                    }
-                }
             }
         }
         for (const float run : {0.f, 1.f}) {

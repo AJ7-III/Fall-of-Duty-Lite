@@ -321,7 +321,7 @@ void MissionController::stepExpo(Snapshot& snap, const Input& input, MissionPart
         if (std::abs(next.x) > 33 || std::abs(next.z) > 37 || world_.walkBlocked(c.truck, next, 2.3f))
             c.speed = 0;
         else c.truck = next;
-        c.wheel += c.speed * dt / .46f;
+        c.wheel += c.speed * dt / tireRadius;
         for (int i = 0; i < seats; ++i) {
             if (!state_.field[i].riding) continue;
             auto& s = view(i);
