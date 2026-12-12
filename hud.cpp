@@ -1042,8 +1042,16 @@ void drawFieldHud(const Painter& p, const Snapshot& s, const MenuState& menu,
     };
     char line[80];
     if (!thermalScope(s) && !m.warningLock && !m.friendlyFireWarn && !s.killConfirm) {
-        if (f.riding) label(61, c.driver == campaignSeat(s) ? "STEER / REVERSE / RELOAD TO RESET TRUCK" : "PASSENGER / LOOK AROUND", gold);
-        else label(61, m.hint ? m.hint : m.purpose, m.hint ? gold : paper);
+        if (f.riding) {
+            const char* role = c.driver == campaignSeat(s) ? "DRIVE / RELOAD TO RESET" : "PASSENGER / LOOK AROUND";
+            if (f.signal) label(61, role, gold);
+            else {
+                if (c.hornCooldown > 0)
+                    std::snprintf(line, sizeof(line), "%s / HORN IN %dS", role, int(std::ceil(c.hornCooldown)));
+                else std::snprintf(line, sizeof(line), "%s / [%s] HORN", role, keys.signal);
+                label(61, line, gold);
+            }
+        } else label(61, m.hint ? m.hint : m.purpose, m.hint ? gold : paper);
     }
     if (f.supplyRange >= 0) {
         std::snprintf(line, sizeof(line), f.refillWait > 0 ? "+ CASE IN %dS" : "+ SUPPLY %dM",
@@ -1057,6 +1065,14 @@ void drawFieldHud(const Painter& p, const Snapshot& s, const MenuState& menu,
         p.text(664, 367, line, playerColor, 1);
     }
     if (f.noticeSeconds > 0 && !thermalScope(s)) label(294, f.notice, playerColor);
+    else if (m.scene() == ArenaScene::Expo && !thermalScope(s) && !f.signal && !f.use &&
+             game_detail::planarSquared(c.ball.position - s.player.position) < 4.f * 4.f) {
+        std::snprintf(line, sizeof(line), "BUMP THE PLANET / GOLD %d - %d TEAL", c.ball.gold, c.ball.teal);
+        label(294, line, gold);
+    } else if (m.pip.visible && !m.pip.found && !f.use && !f.signal && !thermalScope(s) &&
+               game_detail::planarSquared(m.pip.perch - s.player.position) < 8.f * 8.f) {
+        label(294, "THREE LITTLE NOTES / SOMETHING IS HIDING NEARBY", playerColor);
+    }
     if (f.use || f.signal) {
         const char* prompt = f.signal ? f.signal : f.use;
         if (!f.hintOnly) {

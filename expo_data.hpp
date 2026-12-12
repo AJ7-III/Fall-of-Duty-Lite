@@ -16,6 +16,8 @@ inline constexpr Vec3 fieldApproach[]{{32, 42, -49}, {-10, 32, -38}, {-26, 22, -
 inline constexpr Vec3 fairApproach[]{{32, 42, -49}, {-10, 32, -38}, {6, 22, -16}, {21, 14, 2}, {26, 5, 22}};
 inline constexpr Vec3 lamps[]{{-12, 10, 2}, {12, 10, 2}, {-12, 10, 23}, {12, 10, 23}};
 inline constexpr float gateWidth = 2.45f;
+inline constexpr float ballRadius = .56f, sideline = 8.f, endLine = 11.f, goalHalfWidth = 2.75f;
+inline constexpr Vec3 kickoff{-3, ballRadius + .03f, field.z};
 
 // Seconds remaining in the optional disguise scene. Both cameras follow the same clock.
 namespace disguise {

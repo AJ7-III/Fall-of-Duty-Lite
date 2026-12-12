@@ -255,6 +255,9 @@ int main(int argc, char** argv) {
     testLocalDuelDesktop(assets, argc >= 3, width);
     if (argc == 2) {
         buildBriarHouse(assets, BriarHouseMode::Invasion);
+        const size_t compactTrooper = assets.alienTrooper.vertexCount();
+        const size_t compactEnforcer = assets.alienEnforcer.vertexCount();
+        CHECK(assets.hatchling.vertexCount() && assets.planetBall.vertexCount());
         const auto compactMaterials = assets.materials.size(), compactTextures = assets.textures.size();
         const auto compactSounds = assets.audio.size();
         buildBriarHouse(assets, BriarHouseMode::Invasion, CampaignArt::Desktop);
@@ -263,6 +266,27 @@ int main(int argc, char** argv) {
         checkDesktopSky(assets.desktopDusk);
         checkDesktopSky(assets.desktopTimberlineSky);
         checkEveningLight(assets);
+        CHECK(assets.alienTrooper.vertexCount() > compactTrooper);
+        CHECK(assets.alienEnforcer.vertexCount() > compactEnforcer);
+        CHECK(assets.alienEnforcer.vertexCount() > assets.alienTrooper.vertexCount());
+        CHECK(assets.alienGuardArmFirst + assets.alienGuardArm.size() <= assets.alienEnforcer.vertexCount());
+        for (const bool heavy : {false, true}) {
+            const Mesh& body = heavy ? assets.alienEnforcer : assets.alienTrooper;
+            const auto& frames = heavy ? assets.alienEnforcerPoses : assets.alienTrooperPoses;
+            CHECK(frames.size() == alienTotalPoses);
+            for (const auto& pose : frames) {
+                CHECK(pose.vertexCount() == body.vertexCount());
+                for (const auto& v : pose.posePositions)
+                    CHECK(std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z));
+            }
+        }
+        for (const auto* mesh : {&assets.planetBall, &assets.hatchling, &assets.alienTrooper, &assets.alienEnforcer}) {
+            CHECK(!mesh->triangles.empty());
+            for (const auto& t : mesh->triangles) {
+                CHECK(std::max({t.a, t.b, t.c}) < mesh->vertexCount());
+                CHECK(t.material < assets.materials.size());
+            }
+        }
         for (size_t i = 0; i < assets.campaignPeople.size(); ++i) {
             const auto& person = assets.campaignPeople[i];
             const auto role = CampaignHuman(i);

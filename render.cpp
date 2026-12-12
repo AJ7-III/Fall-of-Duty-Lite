@@ -727,7 +727,7 @@ struct Renderer::Impl {
             chunks = std::max(chunks, hall.world.chunks.size());
             for (auto mesh : {&source.generatorTruck, &source.truckWheel, &source.expoDish,
                               &source.crystalWall, &source.fieldLamp, &source.supplyCase, &source.scoreSegment,
-                              &source.costume, &source.alienRayGun, &source.alienRayRings})
+                              &source.costume, &source.hatchling, &source.planetBall, &source.alienRayGun, &source.alienRayRings})
                 vertices = std::max(vertices, mesh->vertexCount());
             prepareTerrain(hall, expoLighting);
         }
@@ -2407,7 +2407,7 @@ struct Renderer::Impl {
             const float staggerRoll = !ma.dead ? std::sin(float(state.realTime) * 28.f) * 0.16f * ma.stagger : 0.f;
             const float staggerPitch = !ma.dead ? -0.18f * ma.stagger : 0.f;
             auto transform = orientation(actor.position + Vec3{0, fall * 0.22f + bob, 0}, actor.yaw,
-                                         -fall * 1.45f + staggerPitch + lean.pitch, sway + staggerRoll + lean.roll);
+                                         -fall * 1.45f + staggerPitch + lean.pitch, sway + staggerRoll + lean.roll + .19f * ma.sway);
             const float s = alienScale(ma.variant);
             if (ma.variant > 0) {
                 transform.x *= s;
@@ -2509,8 +2509,9 @@ struct Renderer::Impl {
 #endif
             if (drone->triangles.empty()) return;
             const float pitch = ma.dead ? .55f : droneHullPitch(ma.alerted, ma.gunPitch, actor.speed);
-            auto transform = orientation(actor.position, ma.alerted && !ma.dead ? ma.gunYaw : actor.yaw,
-                                         pitch, ma.dead ? .45f : 0.f);
+            auto transform = orientation(actor.position + Vec3{0, .28f * std::abs(ma.sway), 0},
+                                         ma.alerted && !ma.dead ? ma.gunYaw : actor.yaw,
+                                         pitch, ma.dead ? .45f : .62f * ma.sway);
             const auto* uniform = thermal && !ma.dead ? assets.thermalUniform.data() : nullptr;
             submit(*drone, state, transform, MeshSpace::World, nullptr, 0, false, nullptr, uniform);
 #ifndef ESP_PLATFORM
@@ -4051,6 +4052,10 @@ struct Renderer::Impl {
                 if (desktopLighting && scene == ArenaScene::Expo && !assets.generatorTruck.triangles.empty()) {
                     const auto& expo = state.mission->expo;
                     contactShadow(expo.truck, 1.42f, forward(expo.yaw, 0), 1.32f, 132.f);
+                    if (!expo.ball.reset) {
+                        const Vec3 p = expo.ball.position;
+                        contactShadow({p.x, 0, p.z}, .68f, {}, 0, std::min(250.f, 136.f + p.y * 38.f));
+                    }
                 }
                 if (desktopLighting && state.mission->evacVisible) {
                     const Vec3 bird = state.mission->evacPos;

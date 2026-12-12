@@ -27,7 +27,10 @@ void MissionController::startExpo(Snapshot& snap, Vec3& position, float& yaw, Mi
     state_.introProgress = 1;
     state_.flagshipBeam = false;
     if (retry) restoreCheckpointStats();
-    else c.truck = garage;
+    else {
+        c.truck = garage;
+        c.ball.position = kickoff;
+    }
     position = retry ? checkpoint_.operationSpawn : entryHall;
     c.driver = c.passenger = -1;
     c.speed = c.costumeTime = 0;
@@ -90,6 +93,84 @@ void MissionController::expoStage(OperationStage stage, MissionHost& host) {
     state_.aliensRemaining = livingAliens();
 }
 
+// The inflatable stays inside the painted pitch. It can never block a player,
+// the generator truck or the receiver at midfield.
+void MissionController::updatePlanetBall(const Snapshot& snap, const Snapshot* partner, float dt, MissionHost& host) {
+    using namespace expo;
+    auto& c = state_.expo;
+    auto& ball = c.ball;
+    if (ball.reset > 0) {
+        ball.reset = std::max(0.f, ball.reset - dt);
+        if (!ball.reset) {
+            if (ball.gold == 3 || ball.teal == 3) ball = {};
+            ball.position = kickoff;
+        }
+        return;
+    }
+    auto& p = ball.position;
+    auto& v = ball.velocity;
+    const auto bump = [&](Vec3 from, Vec3 velocity, float radius) {
+        Vec3 gap{p.x - from.x, 0, p.z - from.z};
+        if (planarSquared(gap) > (ballRadius + radius) * (ballRadius + radius)) return;
+        velocity.y = 0;
+        if (planarSquared(velocity) < .25f) return;
+        const Vec3 normal = normalized(planarSquared(gap) > .001f ? gap : velocity);
+        const float approach = dot(velocity, normal);
+        if (approach <= .3f || approach <= dot(v, normal)) return;
+        v = normalized(normal + normalized(velocity) * .65f) * std::min(19.f, 4.f + approach * 1.6f);
+        v.y = std::min(5.6f, 1.7f + approach * .33f);
+        host.playSound(Sound::Impact, .3f, true, p);
+    };
+    if (p.y < 1.75f) {
+        if (c.driver >= 0) {
+            const Vec3 axis = forward(c.yaw, 0);
+            const float reach = std::clamp(dot(p - c.truck, axis), -1.25f, 1.25f);
+            bump(c.truck + axis * reach, axis * c.speed, 1.05f);
+        }
+        if (!snap.dead && !state_.field[0].riding) bump(snap.player.position, snap.playerVelocity, .46f);
+        if (partner && !partner->dead && !state_.field[1].riding)
+            bump(partner->player.position, partner->playerVelocity, .46f);
+    }
+    if (dot(v, v) == 0.f && p.y == kickoff.y) return;
+    p += v * dt;
+    v.y -= 12.f * dt;
+    const bool grounded = p.y <= kickoff.y && v.y < 0;
+    if (grounded) {
+        p.y = kickoff.y;
+        v.y = v.y < -.85f ? -v.y * .57f : 0.f;
+    }
+    const float drag = std::max(0.f, 1.f - dt * (grounded ? 1.55f : .34f));
+    v.x *= drag;
+    v.z *= drag;
+    const auto bounce = [](float& pos, float& speed, float center, float extent) {
+        if (std::abs(pos - center) <= extent) return;
+        pos = center + std::copysign(extent, pos - center);
+        speed *= -.78f;
+    };
+    bounce(p.x, v.x, 0, sideline - ballRadius);
+    if (std::abs(p.z - field.z) >= endLine - ballRadius && std::abs(p.x) < goalHalfWidth && p.y < 2.75f) {
+        const bool north = p.z > field.z;
+        auto& score = north ? ball.teal : ball.gold;
+        ++score;
+        v = {};
+        ball.reset = score == 3 ? 4.f : 2.f;
+        for (auto& f : state_.field) {
+            f.notice = score == 3 ? (north ? "TEAL WINS / THE PLANET IS SAVED" : "GOLD WINS / THE PLANET IS SAVED")
+                                  : (north ? "TEAL GOAL / FIRST TO THREE" : "GOLD GOAL / FIRST TO THREE");
+            f.noticeSeconds = ball.reset;
+        }
+        host.playSound(Sound::CivilianSaved, .68f, true, p);
+        if (score == 3) startEncore(field, host, true);
+        return;
+    }
+    bounce(p.z, v.z, field.z, endLine - ballRadius);
+    const float speed = planar(v);
+    if (speed > .05f) {
+        ball.roll = std::fmod(ball.roll + speed * dt / ballRadius, 2 * pi);
+        ball.heading = std::atan2(v.x, v.z);
+    } else v.x = v.z = 0;
+}
+
 void MissionController::stepExpo(Snapshot& snap, const Input& input, MissionPartner partner, MissionHost& host, float dt) {
     using namespace expo;
     auto& c = state_.expo;
@@ -105,6 +186,13 @@ void MissionController::stepExpo(Snapshot& snap, const Input& input, MissionPart
     c.fracture = std::max(0.f, c.fracture - dt * 1.8f);
     c.rotation += ((c.powered ? .54f : -.55f) - c.rotation) * std::min(1.f, 2.f * dt);
     const bool tuning = op.stage == OperationStage::ExpoDecode;
+    // Consume the request after the arrival checkpoint is saved, so Retry
+    // gives the players the same opening with the new arrivals.
+    if (tuning && c.paQueued) {
+        startEncore(pa, host, true);
+        c.paQueued = false;
+        c.hornCooldown = 16.f;
+    }
     c.scan = .5f + .5f * std::sin(float(operation_.stageTime) * 2.25f);
     const bool onBeat = std::abs(c.scan - .5f) < .24f;
     const auto advance = [&](OperationStage stage, Vec3 spawn) {
@@ -205,11 +293,20 @@ void MissionController::stepExpo(Snapshot& snap, const Input& input, MissionPart
                 host.playSound(Sound::ShieldBreak, .7f, true, wall);
             }
         } else if (near(pa, 2.3f) && !c.costumeTime) {
-            f.use = "PLAY THE SCOUT CALL ON THE PA";
-            if (in.edge(Streak)) {
-                host.playSound(Sound::AlienHorn, .6f, true, pa);
-                caption("DUSTOFF-1", "THEY ANSWERED IN THREES. TRY THAT RHYTHM ON THE PLANET MODEL.", host);
+            f.hintOnly = c.paQueued || c.hornCooldown > 0;
+            f.use = c.paQueued ? "PA QUEUED / PLAY ON FIRST CONTACT" :
+                    c.hornCooldown > 0 ? "PA COOLING DOWN" : "PLAY THE SCOUT CALL ON THE PA";
+            if (!f.hintOnly && in.edge(Streak)) {
+                f.used = true;
                 c.aligned = true;
+                if (!tuning && op.stage != OperationStage::ExpoTransmit) {
+                    c.paQueued = true;
+                    host.playSound(Sound::PipCall, .74f, true, pa);
+                    caption("DUSTOFF-1", "THREE NOTES. I'VE SET IT TO PLAY WHEN THEY ARRIVE. HOPE THEY LIKE IT.", host);
+                } else {
+                    startEncore(pa, host, true);
+                    c.hornCooldown = 16.f;
+                }
             }
         }
     }
@@ -238,6 +335,21 @@ void MissionController::stepExpo(Snapshot& snap, const Input& input, MissionPart
         }
     }
     const bool inBay = planar(c.truck - bay) < 4.3f && std::abs(c.speed) < 1;
+    updatePlanetBall(snap, partner.view, dt, host);
+    // A parked truck always routes Signal to the story interaction first.
+    if (c.driver >= 0 && (c.powered || !inBay) && !c.hornCooldown) {
+        for (int i = 0; i < seats; ++i) {
+            if (!state_.field[i].riding || !controls(i).edge(Signal)) continue;
+            c.hornCooldown = 16.f;
+            host.playSound(Sound::AlienHorn, .38f, true, c.truck);
+            startEncore(c.truck, host);
+            for (auto& f : state_.field) {
+                f.notice = "DELTA-1 / THAT WAS SUPPOSED TO BE A HORN.";
+                f.noticeSeconds = 3.f;
+            }
+            break;
+        }
+    }
     if (!c.powered && inBay) {
         for (int i = 0; i < seats; ++i) {
             auto& f = state_.field[i];

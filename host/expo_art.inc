@@ -76,6 +76,25 @@ void expoProps(Assets& a, Builder& b) {
         box(a.supplyCase, {0,.29f,.35f*side}, {.05f,.17f,.016f}, CargoTeal);
     }
     box(a.scoreSegment, {}, {.55f,.105f,.05f}, CargoAmber);
+    // Stitched panels on a striped inflatable. Close both poles with fans.
+    const int panels = b.desktopDetail() ? 16 : 10;
+    const auto globe = [panels](int band, int panel) {
+        const float angle = (panel % panels) * (2 * pi / panels);
+        const float latitude = (band - 4) * pi / 8;
+        const float r = mission_detail::expo::ballRadius * std::cos(latitude);
+        return Vec3{r * std::sin(angle), mission_detail::expo::ballRadius * std::sin(latitude), r * std::cos(angle)};
+    };
+    MeshWriter globeMesh{a.planetBall};
+    constexpr Surface stripes[]{ScoutPurple, CargoTeal, Ivory, Terracotta, CargoAmber, Brass, Ivory, ScoutPurple};
+    const Vec3 pole{0, mission_detail::expo::ballRadius, 0};
+    for (int i = 0; i < panels; ++i) {
+        globeMesh.tri(pole * -1, globe(1,i+1), globe(1,i), m(stripes[0]));
+        for (int j = 1; j < 7; ++j) {
+            const auto patch = j == 3 && i % 5 == 1 ? RedRunner : stripes[j];
+            globeMesh.quad(globe(j,i), globe(j,i+1), globe(j+1,i+1), globe(j+1,i), m(patch));
+        }
+        globeMesh.tri(globe(7,i), globe(7,i+1), pole, m(stripes[7]));
+    }
     for (int x=-2; x<=2; ++x) for (int y=0; y<2; ++y)
         box(a.fieldLamp, {x*.48f,y*.47f,0}, {.2f,.18f,.12f}, CabinLit);
     // Oversized painted cardboard helmet. One eye is glued on upside down.
@@ -91,7 +110,7 @@ void expoProps(Assets& a, Builder& b) {
     box(a.costume, {0,1.1f,.34f}, {.14f,.11f,.018f}, Ivory);
     box(a.costume, {0,1.16f,.365f}, {.14f,.034f,.01f}, CargoTeal);
     for (auto mesh : {&a.generatorTruck,&a.truckWheel,&a.expoDish,&a.crystalWall,
-                      &a.fieldLamp,&a.scoreSegment,&a.supplyCase,&a.costume}) finalizeProceduralMesh(*mesh);
+                      &a.fieldLamp,&a.scoreSegment,&a.supplyCase,&a.costume,&a.planetBall}) finalizeProceduralMesh(*mesh);
 }
 
 void buildExpo(Assets& assets, Builder& b) {
@@ -229,6 +248,17 @@ void buildExpo(Assets& assets, Builder& b) {
         block(0,-30+i*4,2.55f,.13f,6.46f,6.54f,CabinLit);
     }
     for(int i=0;i<12;++i) surface(0,1+i*2,8,.042f,.039f,RoadLine);
+    // Open-bottom light gates keep the route to the booth and scout clear.
+    for (float end : {-1.f, 1.f}) {
+        const float z = field.z + end * endLine;
+        const Surface color = end > 0 ? CargoTeal : CargoAmber;
+        surface(0,z,goalHalfWidth,.16f,.048f,color);
+        block(0,z,goalHalfWidth+.08f,.08f,2.75f,2.89f,color);
+        for (float side : {-1.f, 1.f}) {
+            block(side*goalHalfWidth,z,.082f,.08f,.04f,.36f,color);
+            block(side*goalHalfWidth,z,.082f,.08f,2.43f,2.76f,color);
+        }
+    }
     for(int j=0; j<13; ++j) surface(-19,-31+j*5,.065f,1.32f,.017f,RoadLine);
     for(float x : {-22.f,-16.f}) surface(x,7,.09f,3.7f,.028f,CargoAmber);
     block(0,25.7f,4.86f,.03f,7.72f,7.9f,CargoTeal);

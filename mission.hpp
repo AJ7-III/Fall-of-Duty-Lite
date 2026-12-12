@@ -207,6 +207,7 @@ struct MissionActor {
     bool jammer = false;
     NpcMotion motion{};
 #endif
+    float sway = 0; // Signed tilt on the hatchling's beat.
 };
 
 struct MissionTracer {
@@ -246,11 +247,27 @@ struct FieldDrop {
     float life = 0;
 };
 
+struct HatchlingView {
+    Vec3 perch{};
+    bool visible = false, found = false;
+    float yaw = 0, farewell = 0;
+    static constexpr float launchSeconds = 2.f;
+};
+
+struct PlanetBall {
+    Vec3 position{}, velocity{};
+    float roll = 0, heading = 0, reset = 0;
+    uint8_t gold = 0, teal = 0;
+};
+
 struct ExpoView {
+    PlanetBall ball{};
     bool active = false, open = false, powered = false, aligned = false, connected = false;
     Vec3 truck{};
     float costumeTime = 0, scan = 0;
     bool triedCostumes = false;
+    bool paQueued = false;
+    float hornCooldown = 0;
     float yaw = 0, speed = 0, wheel = 0, fracture = 0, rotation = 0, drift = 0;
     int8_t driver = -1, passenger = -1;
     uint8_t replies = 0, decoded = 0;
@@ -320,6 +337,9 @@ struct MissionSnapshot {
     ExpoView expo{};
     std::array<FieldView, 2> field{};
     std::array<FieldDrop, 6> salvage{};
+    HatchlingView pip{};
+    float encore = 0;
+    static constexpr float songSeconds = 4.f;
     std::array<float, maxActors> lift{};
     std::array<Vec3, maxCases> cases{};
     int caseCount = 0;

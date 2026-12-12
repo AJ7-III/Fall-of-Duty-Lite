@@ -15,11 +15,31 @@ void MissionController::enterField() {
     state_.salvage = {};
     caseReadyAt_ = {};
     routePartnerAt_ = 0;
+    pipCallAt_ = 0;
+    state_.pip.visible = false;
+    state_.pip.farewell = state_.encore = 0;
+    for (auto& a : agents_) a.dancing = false;
     const auto stock = [&](Vec3 first, Vec3 second) {
         state_.cases = {first, second};
         state_.caseCount = int(state_.cases.size());
     };
     auto cache = [&](Vec3 p) { state_.salvage[0] = {p, 0, -1.f}; };
+    const auto hidePip = [&](Vec3 first, Vec3 second, Vec3 third) {
+        if (state_.pip.found || legacyArray_ || legacyScout_) return;
+        const Vec3 spots[]{first, second, third};
+        // Mix adjacent session seeds without consuming a simulation random draw.
+        const unsigned choice = ((chapterSeed_ * 2654435769u) >> 16) % 3;
+        for (unsigned i = 0; i < 3; ++i) {
+            const int n = nav_.nearest(spots[(choice + i) % 3]);
+            if (!nav_.valid(n)) continue;
+            Vec3 p = nav_.node(n).position;
+            p.y = world_.groundHeight(p);
+            if (world_.walkBlocked(p, p)) continue;
+            state_.pip.perch = p;
+            state_.pip.visible = true;
+            return;
+        }
+    };
     for (auto& f : state_.field) {
         f.use = f.signal = nullptr;
         f.riding = false;
@@ -31,15 +51,18 @@ void MissionController::enterField() {
         if (state_.chapter == MissionChapter::BriarHouse) {
             stock(mapPoint(368, 566), mapPoint(240, -201));
             cache(mapPoint(211, -216));
+            hidePip(districtApproach[ben], districtApproach[nora], districtApproach[walt]);
         }
         break;
     case ArenaScene::Timberline:
         stock(timberline::yardSpawn, timberline::quarrySpawn);
         cache(timberline::dismount + Vec3{0, 0, 2});
+        hidePip({-9, 0, -14}, {11, 0, 9}, timberline::northRoad);
         break;
     case ArenaScene::Expo:
         stock(expo::hallCase, expo::fieldCase);
         cache(expo::pulse);
+        hidePip({-7, 0, -29}, {7, 0, -16}, {-15, 0, -27});
         break;
     case ArenaScene::Scout:
         stock({2, 0, -22}, {0, 0, 13});
@@ -47,8 +70,58 @@ void MissionController::enterField() {
     }
 }
 
+// Pip's call is also the Expo PA jingle. Only free-moving listeners join in.
+void MissionController::startEncore(Vec3 source, MissionHost& host, bool broadcast) {
+    state_.encore = MissionSnapshot::songSeconds;
+    host.playSound(Sound::PipCall, .86f, false, {});
+    for (size_t i = MissionSnapshot::firstAlien; i < agents_.size(); ++i) {
+        auto& a = agents_[i];
+        a.dancing = a.used && !a.dead && !a.variant && !a.operationJammer && !a.farJammer &&
+                     a.spawnFx <= 0 && a.leapAt < 0 && !a.pursuer &&
+                     (broadcast || planarSquared(a.actor.position - source) <= 18.f * 18.f);
+        if (!a.dancing) continue;
+        a.gunCharge = a.gunRecoil = 0;
+        a.chargeTime = 0;
+        a.burstLeft = 0;
+        a.overcharging = a.chargeSoundPlayed = false;
+        a.fireCooldown = std::max(a.fireCooldown, .45);
+        a.burstPause = std::max(a.burstPause, .45);
+    }
+}
+
+void MissionController::updateEncore(float dt, MissionHost& host) {
+    auto& m = state_;
+    m.expo.hornCooldown = std::max(0.f, m.expo.hornCooldown - dt);
+    if (m.pip.farewell > 0) {
+        m.pip.farewell = std::max(0.f, m.pip.farewell - dt);
+        if (m.pip.farewell == 0) m.pip.visible = false;
+    }
+    if (m.encore <= 0) return;
+    const int before = int(std::ceil(m.encore * 2));
+    m.encore = std::max(0.f, m.encore - dt);
+    const int left = int(std::ceil(m.encore * 2));
+    if (!left) {
+        for (auto& a : agents_) a.dancing = false;
+    } else if (left != before) {
+        host.playSound(left & 1 ? Sound::PipReply : Sound::PipCall, .52f, false, {});
+    }
+}
+
 void MissionController::updateField(Snapshot& snap, const Input& input, MissionPartner partner,
                                     MissionHost& host, float dt) {
+    updateEncore(dt, host);
+    auto& pip = state_.pip;
+    if (pip.visible && !pip.found) {
+        // Both split-screen views see Pip turn toward the same visitor.
+        const auto closest = partner.view && !partner.view->dead &&
+            (snap.dead || planarSquared(partner.view->player.position - pip.perch) <
+                          planarSquared(snap.player.position - pip.perch)) ? partner.view : &snap;
+        const Vec3 look = closest->player.position - pip.perch;
+        if (!closest->dead && planarSquared(look) > .04f) {
+            const float angle = std::atan2(look.x, look.z);
+            pip.yaw += std::remainder(angle - pip.yaw, 2*pi) * std::min(1.f, dt*7.f);
+        }
+    }
     for (auto& d : state_.salvage) if (d.life > 0) d.life = std::max(0.f, d.life - dt);
     for (int i = 0; i < (partner.view ? 2 : 1); ++i) {
         auto& s = i ? *partner.view : snap;
@@ -119,7 +192,29 @@ void MissionController::updateField(Snapshot& snap, const Input& input, MissionP
                 best = distance;
             }
         }
-        if (drop) {
+        const float perchDistance = planarSquared(pos - pip.perch);
+        const bool nearby = pip.visible && !pip.found && perchDistance < 10.f * 10.f;
+        if (nearby && elapsed_ >= pipCallAt_ && !in.edge(Streak) && state_.encore == 0) {
+            host.playSound(Sound::PipCall, .63f, true, atHeight(pip.perch, 1));
+            pipCallAt_ = elapsed_ + (perchDistance < 25.f ? 2.4 : 4.5);
+        }
+        if (nearby && perchDistance < best * best && visible(pip.perch)) {
+            static constexpr char helpPip[] = "HELP THE LOST HATCHLING";
+            f.use = helpPip;
+            if (in.edge(Streak)) {
+                f.used = true;
+                pip.found = true;
+                pip.farewell = HatchlingView::launchSeconds;
+                startEncore(pip.perch, host);
+                for (auto& friendView : state_.field) {
+                    if (friendView.use == helpPip) friendView.use = nullptr;
+                    friendView.gear.owned = true;
+                    friendView.gear.charge = FieldGear::capacity;
+                    friendView.notice = "PIP FOUND / GRAVITY PULSE FULL";
+                    friendView.noticeSeconds = 3.f;
+                }
+            }
+        } else if (drop) {
             f.use = gear.owned ? "ABSORB ALIEN CHARGE" : "TAKE GRAVITY PULSE";
             if (in.edge(Streak)) {
                 f.used = true;

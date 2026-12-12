@@ -351,6 +351,7 @@ struct Assets : ArenaGeometry {
     ArenaBaseline briarBaseline;
     std::shared_ptr<const ArenaGeometry> expo;
     Mesh costume, generatorTruck, truckWheel, expoDish, crystalWall, supplyCase, scoreSegment, fieldLamp;
+    Mesh hatchling, planetBall;
     std::shared_ptr<const ArenaGeometry> timberline;
     std::shared_ptr<const ArenaGeometry> scoutInterior;
 

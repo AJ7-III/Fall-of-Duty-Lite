@@ -57,6 +57,19 @@ When ammo runs low, look for a **cross on the radar**. Move close to Delta-1 or 
 
 Alien troopers drop the **Gravity Pulse**. It briefly suspends aliens in midair. Both players can claim the same drop, and later pickups restore charge. Missed one? Look in the center aisle of Hall A at the Expo.
 
+## Things to try on a replay
+
+Listen for three rising notes in each mission. A little alien is hiding nearby. The hiding place can change on a fresh run, as can the way patrols move.
+
+<details>
+<summary>Optional secrets and Expo games</summary>
+
+- **Find Pip.** Look for two glowing antennae and use **Interact**. Both players get a fully charged Gravity Pulse. Nearby troopers and drones take a four-second dance break. Enforcers have no rhythm.
+- **Play the PA in Hall A.** Use **Interact** at the speaker to queue Pip’s song for the first arrivals. Either truck rider can also tap **Signal** to play it nearby. When you park in the generator bay, **Signal** connects the generator first.
+- **Bump the planet.** On the stadium field, run into the striped inflatable or nudge it with the truck. The gold and teal gates each keep score. First to three starts a stadium-wide dance break. The game resets for a rematch without changing your mission.
+
+</details>
+
 ## Mission guide
 
 Open the mission you’re playing for hints and story spoilers.

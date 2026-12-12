@@ -472,6 +472,11 @@ int MissionController::spawnSingleAlien(MissionRole role, int sector, Vec3 pos, 
     const float hoverHeight = pos.y - world_.groundHeight(pos);
     a.hoverBase = hoverHeight > .5f ? hoverHeight : 2.f;
     a.hoverPhase = float(rng_.draw("drone.phase") * 2 * pi);
+    // Use the existing phase draw so patrol variety consumes no extra replay events.
+    if (state_.campaign && !legacyArray_ && !legacyScout_ && !scoutDeck(state_.operation.stage) && !variant) {
+        constexpr Temper habits[]{Temper::Wary, Temper::Curious, Temper::Regular, Temper::Restless};
+        a.temper = habits[std::min(3, int(a.hoverPhase * (2.f / pi)))];
+    }
     a.fireCooldown = 0.65 + rng_.draw("alien.fire") * 0.6;
     a.radar = 0.f;
     return chosen;
@@ -585,6 +590,8 @@ bool MissionController::spawnReinforcement(const Snapshot& snap, MissionHost& ho
 void MissionController::saveCheckpoint(MissionCheckpoint stage) {
     checkpoint_.stage = stage;
     checkpoint_.expo = state_.expo;
+    checkpoint_.chapterSeed = chapterSeed_;
+    checkpoint_.foundPip = state_.pip.found;
     for (size_t i = 0; i < state_.field.size(); ++i) checkpoint_.gear[i] = state_.field[i].gear;
     state_.checkpointStage = stage;
     checkpoint_.kills = state_.aliensKilled;
@@ -718,7 +725,9 @@ void MissionController::start(uint32_t seed, int difficulty, MissionStart mode, 
     coOp_ = snap.campaignSeat == 0;
 #endif
     difficulty_ = std::clamp(difficulty, 1, 10);
-    rng_.state = seed ? seed : 0x44454c54u;
+    chapterSeed_ = seed ? seed : 0x44454c54u;
+    if (retry && checkpoint_.chapterSeed) chapterSeed_ = checkpoint_.chapterSeed;
+    rng_.state = chapterSeed_;
     rng_.tick = 0;
 
     state_.active = true;
@@ -732,6 +741,7 @@ void MissionController::start(uint32_t seed, int difficulty, MissionStart mode, 
     state_.expo.active = atExpo && bool(assets_.expo);
     if (retry) {
         state_.operation.stage = checkpoint_.operationStage;
+        state_.pip.found = checkpoint_.foundPip;
         if (state_.expo.active) state_.expo = checkpoint_.expo;
     }
     host.useMissionScene(state_.scene());
@@ -1301,16 +1311,20 @@ void MissionController::poseAlien(Agent& a) const {
     if (a.role != MissionRole::AlienTrooper) return;
     const uint16_t aimStart = alienIdlePoses + alienStridePoses;
     const uint16_t recoilStart = aimStart + alienAimPoses;
-    if (a.gunRecoil > 0.18f || elapsed_ < a.staggerUntil) {
+    if (a.dancing) {
+        const float beat = MissionSnapshot::songSeconds - state_.encore;
+        a.actor.phase = beat - std::floor(beat);
+    }
+    if (!a.dancing && (a.gunRecoil > 0.18f || elapsed_ < a.staggerUntil)) {
         a.actor.frame = recoilStart;
         a.actor.nextFrame = uint16_t(recoilStart + 1);
         a.actor.frameBlend = std::clamp(1.f - a.gunRecoil, 0.f, 1.f);
-    } else if (a.overcharging || a.gunCharge > 0.08f || (a.alerted && a.seesPlayer && a.actor.speed < 1.0f)) {
+    } else if (!a.dancing && (a.overcharging || a.gunCharge > 0.08f || (a.alerted && a.seesPlayer && a.actor.speed < 1.0f))) {
         a.actor.frame = aimStart;
         a.actor.nextFrame = uint16_t(aimStart + 1);
         a.actor.frameBlend = a.gunCharge > 0.05f ? std::clamp(a.gunCharge, 0.f, 1.f)
                                                  : (0.5f - 0.5f * std::cos(float(elapsed_) * 3.8f + a.hoverPhase));
-    } else if (a.actor.speed > 0.4f) {
+    } else if (a.dancing || a.actor.speed > 0.4f) {
         const float sample = a.actor.phase * alienStridePoses;
         const int i = std::min(int(sample), int(alienStridePoses) - 1);
         a.actor.frame = uint16_t(alienIdlePoses + i);
@@ -1354,7 +1368,7 @@ void MissionController::assignAttackTokens(const Snapshot& snap, const Snapshot*
                 a.targetsPartner = true;
             }
         }
-        if (!a.alerted || a.spawnFx > 0) continue;
+        if (!a.alerted || a.spawnFx > 0 || a.dancing) continue;
         score[i] = dist - (a.seesPlayer ? 40.f : 0.f) - (held ? 4.f : 0.f) - (a.variant > 0 ? 5.f : 0.f);
     }
     // Hand out the limited aimed-fire slots to the lowest scores.
@@ -1476,6 +1490,15 @@ void MissionController::updateAlien(int slot, const Snapshot& snap, double dt, b
 
     if (a.spawnFx > 0) a.spawnFx -= dt;
 
+    if (a.dancing) {
+        // The gait follows the beat in place, with both feet staying on the same patch of ground.
+        a.actor.speed = 0;
+        a.velocity = {};
+        a.actor.trackMotion({}, 1.f);
+        a.gunYaw = a.actor.yaw;
+        a.gunPitch = .7f;
+        return;
+    }
     if (elapsed_ < a.staggerUntil) {
         a.overcharging = false;
         a.gunCharge = std::max(0.f, a.gunCharge - float(dt * 5.0));
@@ -1519,8 +1542,13 @@ void MissionController::updateAlien(int slot, const Snapshot& snap, double dt, b
             }
         }
         if (!a.alerted) {
-            const float patrolOffset = std::sin(float(elapsed_) * 0.45f + a.hoverPhase) * 1.9f;
-            Vec3 patrolTarget = a.home + Vec3{patrolOffset, 0, std::cos(float(elapsed_) * 0.35f + a.hoverPhase) * 1.1f};
+            const float t = float(elapsed_);
+            const float phase = t * .45f + a.hoverPhase;
+            Vec3 offset{std::sin(phase) * 1.9f, 0, std::cos(t * .35f + a.hoverPhase) * 1.1f};
+            if (a.temper == Temper::Curious) offset = {1.5f * std::sin(phase), 0, 2.7f * std::cos(phase)};
+            if (a.temper == Temper::Restless) offset = {2.65f * std::sin(phase), 0, 1.45f * std::sin(2 * phase)};
+            if (a.temper == Temper::Wary) offset *= .45f;
+            const Vec3 patrolTarget = a.home + offset;
             steerAlongPath(a, patrolTarget, drone ? 1.5f : 1.15f, dt, drone);
             if (!drone && a.actor.speed > .35f &&
                 (state_.chapter == MissionChapter::BriarHouse || scoutDeck(state_.operation.stage))) {
@@ -2057,7 +2085,8 @@ void MissionController::tacticalMove(Agent& a, int slot, const Snapshot& snap, d
         a.hasGoal = node >= 0;
         if (a.hasGoal) a.tacGoal = nav_.node(node).position;
         a.planFrom = player;
-        a.replanAt = elapsed_ + (a.hasGoal ? 2.4 + rng_.draw("alien.replan") * 1.6 : 1.0);
+        const double hold = a.temper == Temper::Restless ? 1.4 : a.temper == Temper::Wary ? 3.6 : 2.4;
+        a.replanAt = elapsed_ + (a.hasGoal ? hold + rng_.draw("alien.replan") * 1.6 : 1.0);
     }
     if (!a.hasGoal) {
         // No firing spot nearby, usually because the player is deep inside a room: push in.
@@ -2078,7 +2107,9 @@ int MissionController::pickPosition(const Agent& a, int slot, const Snapshot& sn
     const Vec3 player = snap.player.position;
     const Vec3 playerEye = atHeight(player, snap.eyeHeight);
     const float eyeHeight = drone ? a.hoverBase : alienWeakPoint.y * alienScale(a.variant);
-    const float preferred = drone ? 9.f
+    const float preferred = a.temper == Temper::Curious ? 5.4f
+                          : a.temper == Temper::Wary ? 11.f
+                          : drone ? 9.f
                           : a.tacRole == roleVanguard ? 5.8f
                           : a.tacRole == roleFlanker ? 7.6f
                           : a.token ? 7.2f : 9.2f;
@@ -3189,6 +3220,7 @@ void MissionController::stepSimulation(Snapshot& snap, const Input& input, doubl
         updateWaypoint(snap);
         return;
     }
+    if (state_.scene() == ArenaScene::Expo) updatePlanetBall(snap, partner.view, float(dt), host);
     if (snap.dead) {
         pumpRadio(host);
         return;
@@ -3232,6 +3264,11 @@ void MissionController::publish(std::shared_ptr<const MissionSnapshot>& target) 
             , a.operationJammer, a.motion
 #endif
         };
+        if (a.dancing && !a.dead && a.suspendedUntil <= elapsed_) {
+            const float t = MissionSnapshot::songSeconds - state_.encore;
+            const float ease = std::min({1.f, 5.f * t, 5.f * state_.encore});
+            published_->actors[i].sway = std::sin(t * 2.f * pi) * ease;
+        }
     }
     target = published_;
 }

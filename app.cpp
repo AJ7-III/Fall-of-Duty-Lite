@@ -94,9 +94,9 @@ MenuOptions menuOptions(const MenuState& menu, Match match) {
     return rows;
 }
 
-App::App(const Assets& assets, uint32_t voiceSeed)
-    : game(assets, voiceSeed), audio(assets, voiceSeed ? voiceSeed ^ 0x29ea2831u : 0u),
-      loadedArena_(assets.arena), loadedBriarMode_(assets.briarHouseMode) {
+App::App(const Assets& assets, uint32_t sessionSeed)
+    : game(assets, sessionSeed), audio(assets, sessionSeed ? sessionSeed ^ 0x29ea2831u : 0u),
+      loadedArena_(assets.arena), loadedBriarMode_(assets.briarHouseMode), campaignSalt_(sessionSeed) {
     menu_.campaign = assets.arena == Arena::BriarHouse && assets.briarHouseMode == BriarHouseMode::Invasion;
     menu_.selectedArena = assets.arena;
     menu_.selection = menu_.campaign ? int(StartItem::Campaign) : int(StartItem::BotMatch);
@@ -112,7 +112,7 @@ void App::startImmediate(bool asCampaign, MissionChapter chapter) {
     audio.pauseSpeech(false);
     if (asCampaign && chapter != MissionChapter::BriarHouse) {
         audio.stopSpeech();
-        game.startChapterReplay(seed_++, menu_.difficulty, chapter);
+        game.startChapterReplay(seed_++ ^ campaignSalt_, menu_.difficulty, chapter);
         routeAudio();
     } else {
         beginMatch(false);
@@ -121,7 +121,7 @@ void App::startImmediate(bool asCampaign, MissionChapter chapter) {
 
 void App::beginMatch(bool retryCheckpoint) {
     audio.stopSpeech();
-    const auto seed = seed_++;
+    const auto seed = seed_++ ^ (menu_.campaign ? campaignSalt_ : 0u);
     if (menu_.campaign) {
         if (retryCheckpoint) game.startMission(seed, menu_.difficulty, true);
         else if (!game.advanceCampaign(seed, menu_.difficulty)) {
@@ -305,7 +305,7 @@ void App::launch(LaunchAction action, const Input& input) {
         audio.setVolume(menu_.volume);
         audio.pauseSpeech(false);
         audio.stopSpeech();
-        game.resumeCampaign(seed_++, menu_.progress);
+        game.resumeCampaign(seed_++ ^ campaignSalt_, menu_.progress);
         routeAudio();
         blockedActions_ = input.held;
     } else startOrResume(input);

@@ -135,7 +135,7 @@ constexpr char callsignKeys[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-<";
 
 class App {
 public:
-    explicit App(const Assets& assets, uint32_t voiceSeed = 0);
+    explicit App(const Assets& assets, uint32_t sessionSeed = 0);
     void tick(Input input);
     void startImmediate(bool asCampaign, MissionChapter chapter = MissionChapter::BriarHouse);
     void routeAudio();
@@ -167,6 +167,7 @@ private:
     bool (*writeProgress_)(const CampaignProgress&) = nullptr;
     bool chapterReplay_ = false;
     uint32_t seed_ = 0x464f4425;
+    uint32_t campaignSalt_ = 0;
     uint32_t blockedActions_ = 0;
     bool connected_ = true, rotor_ = false, invasionHum_ = false;
 };

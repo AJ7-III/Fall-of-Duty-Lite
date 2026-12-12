@@ -75,8 +75,11 @@ public:
     void publish(std::shared_ptr<const MissionSnapshot>& target);
 
 private:
+    enum class Temper : uint8_t { Regular, Curious, Restless, Wary };
     struct Agent {
         bool used = false;
+        Temper temper = Temper::Regular;
+        bool dancing = false;
         MissionRole role = MissionRole::AlienTrooper;
         uint8_t variant = 0;
         uint8_t tacRole = 0; // 0=patrol, 1=suppressor, 2=flanker, 3=vanguard, 4=support
@@ -194,6 +197,8 @@ private:
         bool scoutPort = false;
         bool arrayRepeater = false;
         ExpoView expo{};
+        uint32_t chapterSeed = 0;
+        bool foundPip = false;
         std::array<FieldGear, 2> gear{};
     };
 
@@ -331,6 +336,9 @@ private:
     void enterScoutStage(OperationStage stage, MissionHost& host);
     void stepScout(Snapshot& snap, const Input& input, double dt, MissionHost& host, bool stabilizing);
     void enterField();
+    void startEncore(Vec3 source, MissionHost& host, bool broadcast = false);
+    void updateEncore(float dt, MissionHost& host);
+    void updatePlanetBall(const Snapshot& snap, const Snapshot* partner, float dt, MissionHost& host);
     void updateField(Snapshot& snap, const Input& input, MissionPartner partner, MissionHost& host, float dt);
     void updateGuidance(Vec3 position, const Snapshot* partner);
     void startExpo(Snapshot& snap, Vec3& position, float& yaw, MissionHost& host, bool retry);
@@ -445,6 +453,8 @@ private:
     MissionPhase guidedPhase_ = MissionPhase::Intro;
     OperationStage guidedStage_ = OperationStage::Travel;
     int fieldScene_ = -1;
+    uint32_t chapterSeed_ = 0;
+    double pipCallAt_ = 0;
     double roarReadyAt_ = 0; // Roars are spaced so a pack never drowns out everything else
     bool plannedThisTick_ = false; // Spread position searches across ticks
     bool exfil_ = false;

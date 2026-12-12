@@ -78,7 +78,7 @@ constexpr std::array<uint16_t, SurfaceCount> colors{
     rgb(154, 98, 70), rgb(117, 137, 109), rgb(197, 177, 139), rgb(125, 168, 181),
     rgb(49, 56, 54), rgb(152, 143, 123), rgb(83, 100, 105), rgb(50, 72, 59),
     rgb(42, 49, 64), rgb(74, 86, 108), rgb(72, 245, 255), rgb(255, 88, 104), rgb(34, 32, 31),
-    rgb(67, 103, 113), rgb(33, 54, 69), rgb(217, 225, 195), rgb(24, 12, 31), rgb(121, 55, 81),
+    rgb(55, 142, 145), rgb(36, 52, 91), rgb(247, 223, 179), rgb(18, 11, 36), rgb(157, 57, 94),
     rgb(56, 66, 88), rgb(132, 156, 182), rgb(166, 255, 255), rgb(255, 124, 78),
     rgb(214, 170, 136), rgb(70, 50, 38), rgb(52, 86, 138), rgb(70, 74, 82), rgb(44, 42, 42),
     rgb(78, 86, 64), rgb(38, 42, 38), rgb(228, 228, 220), rgb(182, 34, 40),
@@ -917,7 +917,7 @@ private:
             const int seam = y % 8 == 0 || tile % 8 == 0 ? -24 : y % 8 == 1 ? 10 : -(y % 8);
             return rgb(73 + grainValue + seam, 83 + grainValue + seam, 93 + grainValue + seam);
         });
-        texture(Hedge, detailed ? 128 : 32, .85f, [this](int x, int y) {
+        texture(Hedge, detailed ? 128 : 32, .85f, [&](int x, int y) {
 #ifndef ESP_PLATFORM
             if (detailed) {
                 // Overlapping leaf blades in a seamless tile. Each blade has a sunlit
@@ -2874,7 +2874,7 @@ uint64_t arenaBytes(const Assets& a) {
     for (const auto* mesh : {&a.alienTrooper, &a.alienEnforcer, &a.alienDrone, &a.alienRayGun, &a.alienRayRings,
                              &a.alienHeavyRayGun, &a.alienHeavyRayRings, &a.alienUplink, &a.alienUplinkCore, &a.civilianMesh,
                              &a.relayTerminal, &a.scoutCargoCrate, &a.generatorTruck, &a.truckWheel, &a.expoDish,
-                             &a.crystalWall, &a.costume, &a.supplyCase, &a.scoreSegment, &a.fieldLamp,
+                             &a.crystalWall, &a.costume, &a.supplyCase, &a.scoreSegment, &a.fieldLamp, &a.hatchling, &a.planetBall,
                              &a.transportHelo, &a.transportRotor, &a.shipBoxTruck, &a.shipBoxCar, &a.shipBoxCrate,
                              &a.shipBoxPallet, &a.shipBoxBarrel, &a.shipBoxLamp, &a.shipBoxContainer}) {
         bytes += meshBytes(*mesh);
@@ -3697,8 +3697,11 @@ private:
     std::vector<Triangle>* triangles_;
 };
 
+#include "alien_art.inc"
+
 Vec3 writeCreature(CreatureWriter& w, const CreaturePose& q, uint16_t skin, uint16_t sinew, uint16_t tooth,
-                   uint16_t maw, uint16_t gum, uint16_t eye, bool armored, uint16_t emitterMetal, uint16_t emitterLens) {
+                   uint16_t maw, uint16_t gum, uint16_t eye, bool armored, uint16_t emitterMetal, uint16_t emitterLens,
+                   [[maybe_unused]] bool detailed) {
     const float cycle = 2 * pi * q.phase;
     const Vec3 up{0, 1, 0}, side{1, 0, 0}, ahead{0, 0, 1};
 
@@ -3738,6 +3741,9 @@ Vec3 writeCreature(CreatureWriter& w, const CreaturePose& q, uint16_t skin, uint
         {.184f, .48f, .40f}, {.13f, .40f - .13f * open, .43f}, {0, .38f - .24f * open, .45f},
         {-.13f, .40f - .13f * open, .43f}, {-.184f, .48f, .40f}}};
     const Vec3 spine = chestAt({0, .52f, -.25f}), throat = chestAt({0, .46f, .25f});
+#ifndef ESP_PLATFORM
+    if (detailed) writeCarapace(w, q, hipY, puff, armored, skin, sinew, tooth, eye, emitterMetal);
+#endif
     for (size_t i = 0; i < shell.size(); ++i) {
         const size_t j = (i + 1) % shell.size();
         const Vec3 a = chestAt(shell[i]), b = chestAt(shell[j]);
@@ -3771,7 +3777,13 @@ Vec3 writeCreature(CreatureWriter& w, const CreaturePose& q, uint16_t skin, uint
                {.16f, .22f, .16f, 0}, {.16f, .23f, .14f, 0}, 7, up, sinew);
         for (const Vec3 spot : {Vec3{.119f, .681f, .429f}, Vec3{.263f, .617f, .362f}}) {
             const Vec3 center = chestAt({s * spot.x, spot.y, spot.z});
-            const Vec3 across{s * .059f, .034f, -.031f}, lid{0, .020f, -.012f};
+#ifndef ESP_PLATFORM
+            if (detailed) {
+                writeLanternEye(w, center, s, spot.x < .2f ? 1.f : .81f, sinew, eye, maw, emitterLens);
+                continue;
+            }
+#endif
+            const Vec3 across{s * .066f, .032f, -.031f}, lid{0, .031f, -.012f};
             w.quad(center - across * 1.2f, center - lid * 1.75f, center + across * 1.2f, center + lid * 1.75f, chest, sinew);
             const Vec3 pupil = center + Vec3{0, 0, .014f};
             w.quad(pupil - across, pupil - lid, pupil + across, pupil + lid, chest, eye);
@@ -3884,6 +3896,13 @@ Vec3 writeCreature(CreatureWriter& w, const CreaturePose& q, uint16_t skin, uint
             joints[k] = joints[k - 1] + dir * (spec.length * .25f);
         }
         w.tube(joints, {.08f, .058f, .04f, .022f, 0}, {.07f, .052f, .036f, .02f, 0}, 5, chest - joints[0], sinew, false);
+#ifndef ESP_PLATFORM
+        if (detailed) {
+            const auto end = joints.back();
+            w.tube({end - dir * .082f, end - dir * .016f, end + dir * .068f},
+                   {.017f,.043f,0}, {.017f,.039f,0}, 6, side, eye);
+        }
+#endif
     }
 
     if (!armored) return grip;
@@ -3955,7 +3974,7 @@ PoseRegion poseRegion(const Mesh& mesh, float group) {
 }
 #endif
 
-void buildCreature(Assets& assets, uint16_t firstMat) {
+void buildCreature(Assets& assets, uint16_t firstMat, bool detailed) {
     const auto mat = [&](Surface s) { return uint16_t(firstMat + s); };
     std::vector<CreaturePose> poses;
     // 0..1: Idle breaths (holding ray gun at low-ready)
@@ -3977,7 +3996,7 @@ void buildCreature(Assets& assets, uint16_t firstMat) {
                            bool armored) {
         CreatureWriter w(vertices, triangles);
         return writeCreature(w, pose, mat(AlienSkin), mat(AlienSinew), mat(AlienTooth), mat(AlienMaw), mat(AlienGum),
-                             mat(AlienGlow), armored, mat(ScoutPearl), mat(RayCore));
+                             mat(AlienGlow), armored, mat(ScoutPearl), mat(RayCore), detailed);
     };
     buildPosedMesh(assets.alienTrooper, assets.alienTrooperPoses, poses,
                    [&](const CreaturePose& pose, std::vector<Vertex>& vertices, std::vector<Triangle>* triangles) {
@@ -5137,13 +5156,14 @@ void buildFleet(Assets& assets) {
     }
 }
 
-void buildAlienMeshes(Assets& assets, uint16_t firstMat) {
+void buildAlienMeshes(Assets& assets, uint16_t firstMat, bool detailed) {
     const uint16_t hull = uint16_t(firstMat + AlienHull);
     const uint16_t trim = uint16_t(firstMat + AlienTrim);
     const uint16_t glow = uint16_t(firstMat + AlienGlow);
     const uint16_t core = uint16_t(firstMat + AlienCore);
 
-    buildCreature(assets, firstMat);
+    buildCreature(assets, firstMat, detailed);
+    buildHatchling(assets.hatchling, firstMat, detailed);
     buildRayGuns(assets, firstMat);
     buildScoutCargo(assets.scoutCargoCrate, firstMat);
     buildCivilian(assets, firstMat);
@@ -5277,8 +5297,8 @@ void buildMissionUniforms(Assets& assets, uint16_t briarFirstMat) {
     }
     // Enforcers wear blood-red hide over the same body, with crimson-hot ray cannon coils.
     if (size_t(briarFirstMat + RayOvercharge) < assets.enforcerUniform.size()) {
-        assets.enforcerUniform[briarFirstMat + AlienSkin] = addMat(rgb(112, 30, 44));
-        assets.enforcerUniform[briarFirstMat + AlienSinew] = addMat(rgb(58, 16, 26));
+        assets.enforcerUniform[briarFirstMat + AlienSkin] = addMat(rgb(166, 53, 65));
+        assets.enforcerUniform[briarFirstMat + AlienSinew] = addMat(rgb(64, 26, 59));
         assets.enforcerUniform[briarFirstMat + RayCoil] = addMat(rgb(172, 108, 118));
     }
 }
@@ -5298,6 +5318,17 @@ void synthesizeMissionAudio(Assets& assets) {
         }
     };
     constexpr float tau = 2.0f * pi;
+    // Two short phrases alternate at 120 BPM. The first doubles as Pip's proximity cue.
+    for (auto id : {Sound::PipCall, Sound::PipReply}) {
+        writeClip(id, .27f, [id](float t, float dur) {
+            const float note = t * 3.f / dur;
+            const float u = note - std::floor(note);
+            constexpr float notes[]{523.25f, 659.25f, 783.99f, 1046.5f, 783.99f, 659.25f};
+            const float hz = notes[(id == Sound::PipReply ? 3 : 0) + std::min(2, int(note))];
+            const float phase = tau * hz * (dur / 3.f) * u * (.97f + .03f * u);
+            return std::sin(pi * u) * (.52f * std::sin(phase) + .12f * std::sin(phase * 2.f));
+        });
+    }
     // Alien ray gun blast: resonant retro-sci-fi frequency whip with harmonic shimmer and sub-punch.
     writeClip(Sound::PlasmaFire, 0.25f, [](float t, float dur) {
         const float env = std::exp(-t * 12.5f) * (1.0f - t / dur);
@@ -5513,7 +5544,8 @@ void buildBriarHouse(Assets& assets, BriarHouseMode mode, CampaignArt art) {
     }
     assets.expo.reset();
     for (auto mesh : {&assets.costume, &assets.generatorTruck, &assets.truckWheel, &assets.expoDish,
-                      &assets.crystalWall, &assets.supplyCase, &assets.scoreSegment, &assets.fieldLamp}) *mesh = {};
+                      &assets.crystalWall, &assets.supplyCase, &assets.scoreSegment, &assets.fieldLamp,
+                      &assets.hatchling, &assets.planetBall}) *mesh = {};
     assets.timberline.reset();
     assets.scoutInterior.reset();
     assets.propInstances.clear();
@@ -5648,7 +5680,7 @@ void buildBriarHouse(Assets& assets, BriarHouseMode mode, CampaignArt art) {
         scout->gridLinks.shrink_to_fit();
         assets.scoutInterior = std::move(scout);
         buildExpo(assets, builder);
-        buildAlienMeshes(assets, briarFirstMaterial);
+        buildAlienMeshes(assets, briarFirstMaterial, desktopArt);
 #ifndef ESP_PLATFORM
         if (desktopArt) {
             buildCampaignPeople(assets);

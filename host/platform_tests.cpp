@@ -3203,6 +3203,16 @@ void checkMissionRules(const Assets& assets) {
 #endif
         Vec3 start{};
         float yaw = 0;
+        // A particular run keeps the same hiding place even if Retry supplies a new seed.
+        game.seedChapterReplay(MissionChapter::Array);
+        game.start(94, 3, MissionStart::NextChapter, p, start, yaw, expoHost);
+        rules::View first;
+        game.publish(first);
+        const Vec3 firstSpot = first->pip.perch;
+        check(first->pip.visible && !hallWorld.walkBlocked(firstSpot, firstSpot), "Pip needs an open perch.");
+        game.start(93, 3, MissionStart::Retry, p, start, yaw, expoHost);
+        game.publish(first);
+        check(planar(first->pip.perch - firstSpot) < .01f, "Retry must preserve the secret location.");
         game.seedChapterReplay(MissionChapter::Array);
         game.start(93, 3, MissionStart::NextChapter, p, start, yaw, expoHost);
         rules::place(p, start);
@@ -3221,6 +3231,7 @@ void checkMissionRules(const Assets& assets) {
         check(expoHost.refills[0] == 1 && expoHost.refills[1] == 1, "Delta cooldowns are per player.");
         p.clip = q.clip = 30;
         check(view->caseCount == 2, "The hall and field must both have supplies.");
+        check(view->pip.visible && planar(view->pip.perch - firstSpot) > 3.f, "New seeds can move Pip.");
         for (int i = 0; i < view->caseCount; ++i)
             check(!hallWorld.walkBlocked(view->cases[i], view->cases[i], .6f), "Supply cases must be accessible.");
         rules::place(p, site::hallCase);
@@ -3264,6 +3275,28 @@ void checkMissionRules(const Assets& assets) {
         tick(Input{0,0,0,0,Fire,Fire});
         check(view->field[0].gear.charge == FieldGear::capacity - 1 &&
               view->field[1].gear.charge == FieldGear::capacity, "Pulse charge is personal.");
+        rules::place(p, view->pip.perch);
+        rules::place(q, view->pip.perch);
+        tick(use, use);
+        check(view->pip.found && view->encore > 0 && view->field[0].gear.charge == FieldGear::capacity &&
+              view->field[1].gear.charge == FieldGear::capacity, "One discovery rewards both seats.");
+        for (int n = 0; n < 245; ++n) tick();
+        tick(use, use);
+        check(!view->pip.visible && !view->encore, "Pip cannot be claimed twice.");
+        const Vec3 kick = normalized(Vec3{0,0,site::field.z + site::endLine} -
+                                     Vec3{site::kickoff.x,0,site::kickoff.z});
+        rules::place(p, Vec3{site::kickoff.x,0,site::kickoff.z} - kick * .9f);
+        p.playerVelocity = kick * 6.f;
+        tick();
+        p.playerVelocity = {};
+        for (int i = 0; i < 120 && !view->expo.ball.reset; ++i) tick();
+        check(view->expo.ball.teal == 1 && !view->expo.ball.gold && !view->expo.powered,
+              "Bumping the planet through the teal goal must leave the breaker alone.");
+        for (int n = 0; n < 125; ++n) tick();
+        check(length(view->expo.ball.position - site::kickoff) < .01f, "The planet returns for kickoff.");
+        rules::place(q, site::pa);
+        tick({}, use);
+        check(view->expo.paQueued && view->expo.aligned, "The PA queues the tune before first contact.");
         rules::place(p, site::wall - Vec3{0,0,1});
         tick(use);
         check(view->expo.open && !hallWorld.walkBlocked(site::entryHall, site::breaker) &&
@@ -3277,6 +3310,9 @@ void checkMissionRules(const Assets& assets) {
         rules::place(p, site::garage);
         tick(use);
         check(view->expo.passenger == 0, "Player 1 may join as passenger.");
+        tick(Input{0,0,0,0,Signal,Signal});
+        check(view->encore > 0 && view->expo.hornCooldown > 0 && !view->expo.connected,
+              "The passenger can sound the horn away from the generator bay.");
         for (int n=0; n<300 && view->expo.truck.z < site::bay.z-4; ++n) tick({}, Input{0,1});
         for (int n=0; n<65; ++n) tick();
         tick(Input{0,0,0,0,Signal,Signal});
@@ -3292,6 +3328,8 @@ void checkMissionRules(const Assets& assets) {
         game.publish(view);
         check(view->expo.driver < 0 && view->expo.passenger < 0 && view->expo.open &&
               view->expo.powered && view->field[1].gear.owned, "Retry restores progress and exits both seats safely.");
+        check(view->pip.found && !view->pip.visible && view->expo.ball.teal == 1 && view->expo.paQueued,
+              "Checkpoint restores Pip, the score and the pending PA cue.");
         rules::place(p, {30, 0, -25});
         p.clip = p.reserve = 0;
         const int before = expoHost.refills[0];
@@ -3303,6 +3341,11 @@ void checkMissionRules(const Assets& assets) {
         const Input tap{0,0,0,0,Signal,Signal};
         rules::place(q, site::booth);
         for (int n = 0; n < 160 && view->operation.stage == OperationStage::ExpoTest; ++n) tick({}, hold);
+        for (int n = 0; n < 12; ++n) tick();
+        check(!view->expo.paQueued && view->encore > 0 &&
+              std::any_of(view->actors.begin(), view->actors.end(), [](const MissionActor& a) {
+                  return a.active && std::abs(a.sway) > .25f;
+              }), "The PA must reach the new arrivals once they are on the field.");
         rules::place(q, site::exhibit);
         for (int n = 0; n < 300 && view->operation.stage == OperationStage::ExpoDecode; ++n)
             tick({}, std::abs(view->expo.scan - .5f) < .16f ? tap : Input{});

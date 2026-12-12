@@ -841,7 +841,7 @@ void buildDesktopDrones(Assets& assets) {
     const auto paint = [&](uint16_t color, bool lit = false) {
         return campaignMaterial(assets, color, lit);
     };
-    const auto body = paint(rgb(79, 113, 123)), chine = paint(rgb(161, 193, 188)), dark = paint(rgb(36, 58, 71));
+    const auto body = paint(rgb(53, 123, 133)), chine = paint(rgb(166, 209, 194)), dark = paint(rgb(29, 39, 64));
     const auto copper = paint(rgb(186, 126, 74)), gold = paint(rgb(247, 191, 104), true);
     const auto cyan = paint(rgb(95, 235, 249), true), white = paint(rgb(215, 254, 249), true);
     const auto jamBody = paint(rgb(123, 85, 112)), jamCase = paint(rgb(187, 157, 128));
@@ -866,13 +866,16 @@ void buildDesktopDrones(Assets& assets) {
         shell.tube({{0, -.149f, -.39f}, {0, -.173f, -.025f}, {0, -.173f, .28f}, {0, -.111f, .41f}},
                    {.053f, .134f, .101f, .036f}, {.174f, .275f, .194f, .115f}, 8, up, dark);
 
-        // A focused front lens marks the shot origin. The jammer has a separate relay above it.
+        // A brass socket surrounds a convex iris. The relay uses a narrower pink pupil.
         shell.tube({{0, 0, .44f}, {0, 0, .565f}, {0, 0, .600f}},
-                   {.107f, .107f, .084f}, {.162f, .204f, .168f}, 10, up, dark);
-        w.quad({-.148f, -.044f, .603f}, {.148f, -.044f, .603f}, {.129f, .040f, .603f},
-               {-.129f, .040f, .603f}, jammer ? fuchsia : cyan);
-        w.quad({-.079f, -.012f, .606f}, {.079f, -.012f, .606f}, {.063f, .017f, .606f},
-               {-.063f, .017f, .606f}, jammer ? pink : white);
+                   {.107f, .133f, .112f}, {.162f, .226f, .195f}, 12, up, dark);
+        shell.tube({{0,0,.588f},{0,0,.613f},{0,0,.622f}},
+                   {.119f,.105f,.09f}, {.208f,.182f,.168f}, 12, up, copper, false);
+        shell.tube({{0,0,.602f},{0,0,.633f},{0,0,.657f}},
+                   {.097f,.088f,0}, {.17f,.155f,0}, 12, up, jammer ? fuchsia : cyan, false);
+        shell.tube({{0,0,.627f},{0,0,.651f},{0,0,.667f}},
+                   {.069f,.064f,0}, {.059f,jammer ? .026f : .042f,0}, 8, up, dark, false);
+        shell.spike({-.019f,.037f,.657f},{-.024f,.045f,.683f},right,.024f,jammer ? pink : white);
 
         for (const float sign : {-1.f, 1.f}) {
             const auto point = [&](float x, float y, float z) { return Vec3{x * sign, y, z}; };
@@ -881,6 +884,16 @@ void buildDesktopDrones(Assets& assets) {
             const Vec3 aft = point(.39f, .009f, -.38f);
             const Vec3 out = point(jammer ? .778f : .847f, jammer ? .008f : -.096f, -.24f);
             const Vec3 flare = point(.73f, -.09f, -.411f);
+            // Raised gill covers echo the trooper's layered cheek plates.
+            for (int i = 0; i < 3; ++i) {
+                const float z = .21f - .142f*i;
+                const Vec3 base = point(.31f,.107f,z);
+                const Vec3 mid = point(.448f,.097f,z-.055f);
+                const Vec3 tip = point(.526f,.032f,z-.16f);
+                shell.tube({base, mid, tip}, {.051f,.046f,0}, {.056f,.072f,0}, 5,
+                           up, jammer ? jamCase : i == 1 ? body : chine);
+                shell.tri(base + up*.056f, mid + up*.05f, tip, wing, jammer ? fuchsia : cyan);
+            }
             shell.quad(shoulder, nose, out, aft, wing - up * .10f, jammer ? jamCase : chine);
             shell.tri(out, flare, aft, wing - up * .10f, jammer ? copper : body);
             const Vec3 underside{0, -.092f, 0};
@@ -889,8 +902,8 @@ void buildDesktopDrones(Assets& assets) {
             shell.tri(aft + underside, out + underside, nose + underside, wing + up * .09f, dark);
             shell.tube({point(.605f, -.092f, .076f), wing - up * .045f, point(.705f, -.096f, -.413f)},
                        {.082f, .123f, .106f}, {.075f, .126f, .090f}, 8, up, dark);
-            shell.tube({point(.69f, -.099f, -.37f), point(.705f, -.098f, -.429f), point(.705f, -.098f, -.45f)},
-                       {.088f, .093f, .054f}, {.098f, .099f, .052f}, 8, up, jammer ? gold : cyan);
+            shell.tube({point(.69f, -.099f, -.37f), point(.705f, -.098f, -.429f), point(.705f, -.098f, -.456f)},
+                       {.088f, .093f, 0}, {.098f, .099f, 0}, 8, up, jammer ? gold : cyan);
             const Vec3 light = nose + up * .016f, edge = mix(nose, out, .8f) + up * .013f;
             shell.quad(light, edge, edge + Vec3{0, 0, -.05f}, light + Vec3{0, 0, -.05f},
                        wing - up * .04f, jammer ? gold : cyan);
