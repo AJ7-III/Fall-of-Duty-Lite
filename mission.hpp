@@ -42,18 +42,22 @@ enum class OperationStage : uint8_t {
     Travel, Call, Fight, Pickup,     // Timberline
     Garden, Hall, Door, Steer, Commit, Reunite, // The Array
     Relocate, Arrival, Departure, Retreat, // Timberline
-    ScoutApproach, ScoutBoard, ScoutCargo, ScoutTransfer, ScoutBridge, ScoutReclaim, ScoutDescent, ScoutFlight, ScoutRecovery
+    ScoutApproach, ScoutBoard, ScoutCargo, ScoutTransfer, ScoutBridge, ScoutReclaim, ScoutDescent, ScoutFlight, ScoutRecovery,
+    // Trace journals store numeric stage IDs. Append new stages after the existing ones.
+    ExpoPower, ExpoTest, ExpoDecode, ExpoTransmit
 };
 
-constexpr bool scoutStage(OperationStage stage) { return stage >= OperationStage::ScoutApproach; }
+constexpr bool scoutStage(OperationStage stage) {
+    return stage >= OperationStage::ScoutApproach && stage <= OperationStage::ScoutRecovery;
+}
 constexpr bool scoutDeck(OperationStage stage) {
     return stage >= OperationStage::ScoutCargo && stage <= OperationStage::ScoutDescent;
 }
 
-constexpr ArenaScene missionScene(MissionChapter chapter, OperationStage stage) {
+constexpr ArenaScene missionScene(MissionChapter chapter, OperationStage stage, bool expo = false) {
     if (chapter == MissionChapter::Timberline) return ArenaScene::Timberline;
     if (chapter == MissionChapter::Array && scoutDeck(stage)) return ArenaScene::Scout;
-    return ArenaScene::Estate;
+    return expo ? ArenaScene::Expo : ArenaScene::Estate;
 }
 
 struct OperationView {
@@ -219,6 +223,39 @@ struct PlasmaCloud {
     float traveled = 0; // The visible wake starts at the launch point.
 };
 
+struct FieldGear {
+    bool owned = false, equipped = false;
+    uint8_t charge = 0;
+    static constexpr uint8_t capacity = 12;
+};
+
+struct FieldView {
+    FieldGear gear{};
+    Vec3 supply{}, waypoint{};
+    float supplyRange = -1.f, refillWait = 0, noticeSeconds = 0, pulse = 0;
+    bool route = false, hasRoute = false, riding = false, used = false, hintOnly = false;
+    const char* notice = nullptr;
+    const char* use = nullptr;
+    const char* signal = nullptr;
+    float hold = 0;
+};
+
+struct FieldDrop {
+    Vec3 position{};
+    uint8_t claims = 0;
+    float life = 0;
+};
+
+struct ExpoView {
+    bool active = false, open = false, powered = false, aligned = false, connected = false;
+    Vec3 truck{};
+    float costumeTime = 0, scan = 0;
+    bool triedCostumes = false;
+    float yaw = 0, speed = 0, wheel = 0, fracture = 0, rotation = 0, drift = 0;
+    int8_t driver = -1, passenger = -1;
+    uint8_t replies = 0, decoded = 0;
+};
+
 struct MissionSnapshot {
     static constexpr size_t firstAlien = 4; // 0: Commander, 1-3: Civilians
     static constexpr size_t soloAlienSlots = 4;
@@ -229,6 +266,7 @@ struct MissionSnapshot {
 #endif
     static constexpr size_t maxTracers = 20;
     static constexpr size_t maxPlasma = 24;
+    static constexpr size_t maxCases = 2;
 
     bool active = false;
     bool campaign = false;
@@ -279,6 +317,15 @@ struct MissionSnapshot {
     bool uplinkVisible = false;
     float uplinkHealth = 0;
     OperationView operation{};
+    ExpoView expo{};
+    std::array<FieldView, 2> field{};
+    std::array<FieldDrop, 6> salvage{};
+    std::array<float, maxActors> lift{};
+    std::array<Vec3, maxCases> cases{};
+    int caseCount = 0;
+    const char* purpose = nullptr;
+    const char* hint = nullptr;
+    ArenaScene scene() const { return missionScene(chapter, operation.stage, expo.active); }
     ScoutView scout{};
     // Offsets of the mothership, the cruiser and the Timberline saucer from where they were built.
     std::array<Vec3, 3> fleetShift{};
@@ -295,6 +342,15 @@ struct MissionSnapshot {
         return campaign && phase == MissionPhase::Victory && chapter != MissionChapter::Array;
     }
 };
+
+inline int campaignSeat(const Snapshot& s) {
+#ifdef FOD_LOCAL_DUEL
+    return s.campaignSeat == 1 ? 1 : 0;
+#else
+    (void)s;
+    return 0;
+#endif
+}
 
 inline float playerPlasmaShock(const Snapshot& s) {
     if (!s.mission) return 0.f;

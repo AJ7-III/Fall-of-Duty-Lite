@@ -135,6 +135,7 @@ void App::beginMatch(bool retryCheckpoint) {
 }
 
 void App::stopAmbientLoops() {
+    audio.setTruckSpeed(false, 0);
     if (rotor_) {
         audio.stop(Sound::Rotor);
         rotor_ = false;
@@ -179,6 +180,9 @@ void App::routeAudio() {
         }
         audio.play(event.sound, gain, pan);
     }
+    const auto* m = snapshot.mission.get();
+    const bool driving = m && snapshot.match == Match::Playing && m->active && m->expo.driver >= 0;
+    audio.setTruckSpeed(driving, driving ? m->expo.speed : 0);
     // One rotor loop follows the nearer of the gunship and the campaign's evac bird.
     const bool evac = snapshot.mission && snapshot.mission->active && snapshot.mission->evacVisible &&
                       snapshot.match == Match::Playing;
@@ -264,7 +268,7 @@ void App::startOrResume(const Input& input) {
                                      snapshot.mission->phase == MissionPhase::Failed && game.canRetryCheckpoint();
         beginMatch(retryCheckpoint);
     }
-    constexpr uint32_t actions = Fire | Reload | Stance | Swap | Streak | Jump | Signal;
+    constexpr uint32_t actions = Fire | Reload | Stance | Swap | Streak | Jump | Signal | Right;
     blockedActions_ = input.held & actions;
 }
 

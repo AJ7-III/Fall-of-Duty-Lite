@@ -4,6 +4,7 @@
 #include "game_world.hpp"
 #include "hud_font.hpp"
 #include "mission.hpp"
+#include "expo_data.hpp"
 #include "timberline_data.hpp"
 #include "scout_data.hpp"
 
@@ -185,7 +186,7 @@ void map(const Painter& p, const Assets& assets, const Snapshot& snap, int x, in
     clipped.bottom = std::min(p.bottom, y + size - 1);
     if (clipped.left >= clipped.right || clipped.top >= clipped.bottom) return;
     clipped.rect(x, y, size, size, panel);
-    const auto& geometry = assets.geometry(snap.mission ? missionScene(snap.mission->chapter, snap.mission->operation.stage)
+    const auto& geometry = assets.geometry(snap.mission ? snap.mission->scene()
                                                        : ArenaScene::Estate);
     const auto arena = geometry.extent;
     const int midX = x + size / 2, midY = y + size / 2;
@@ -209,6 +210,8 @@ void map(const Painter& p, const Assets& assets, const Snapshot& snap, int x, in
     // Allow a pixel of rounding at the rim when turning the radar square into world bounds.
     const float radarHalf = (size * .5f + 1.f) * (std::abs(cs) + std::abs(sn)) / scale;
     for (const auto& box : geometry.obstacles) {
+        if (geometry.partition >= 0 && snap.mission && snap.mission->expo.open &&
+            &box == &geometry.obstacles[size_t(geometry.partition)]) continue;
         // The mansion's lintels and ceilings sit above the floor-plan routes.
         if (assets.arena == Arena::BriarHouse && box.minY > .25f) continue;
         const float reach = radarHalf + (box.hw + box.hd) * 1.001f;
@@ -283,8 +286,22 @@ void map(const Painter& p, const Assets& assets, const Snapshot& snap, int x, in
                 drawContact(ma.actor, ma.variant > 0 ? alert : alienCyan);
             }
         }
+        const auto& field = m.field[campaignSeat(snap)];
+        if (field.supplyRange >= 0) {
+            auto at = project(field.supply.x, field.supply.z);
+            const float scaleToEdge = std::max(1.f, std::max(std::abs(at.x-midX), std::abs(at.y-midY)) / (size*.5f-6));
+            int cx = midX + int((at.x-midX)/scaleToEdge), cy = midY + int((at.y-midY)/scaleToEdge);
+            clipped.rect(cx-4,cy-1,9,3,playerColor);
+            clipped.rect(cx-1,cy-4,3,9,playerColor);
+        }
+        if (m.scene() == ArenaScene::Expo) {
+            auto truck = project(m.expo.truck.x, m.expo.truck.z);
+            clipped.rect(truck.x-3, truck.y-2, 7, 5, gold);
+        }
         if (snap.mission->hasWaypoint) {
-            auto wp = project(snap.mission->waypoint.x, snap.mission->waypoint.z);
+            const auto& f = m.field[campaignSeat(snap)];
+            const auto goal = f.hasRoute ? f.waypoint : m.waypoint;
+            auto wp = project(goal.x, goal.z);
             // In the expansive town map, pin distant objectives cleanly to the radar rim.
             const int lim = size / 2 - 6;
             const int rx = wp.x - midX, ry = wp.y - midY;
@@ -634,7 +651,11 @@ void menus(const Painter& p, const Snapshot& s, const MenuState& menu, Arena are
         char location[44];
         if (isCampaign) std::snprintf(location, sizeof(location), "MISSION %d / %s", int(chapter) + 1, missionName(chapter));
         else std::snprintf(location, sizeof(location), "%s / FIRST TO TEN", arenaLabel(arena));
-        p.text(menuX + 12, 118, location, muted);
+        if (s.mission && isCampaign && s.match == Match::Paused) {
+            p.text(menuX + 12, 104, s.mission->objective, paper, 1);
+            p.text(menuX + 12, 115, s.mission->subObjective, gold, 1);
+            if (s.mission->purpose) p.text(menuX + 12, 125, s.mission->purpose, muted, 1);
+        } else p.text(menuX + 12, 118, location, muted);
         if (isCampaign && s.match == Match::Paused) {
             char hint[64];
             campaignQuitHint(menu.storedProgress, hint, sizeof(hint));
@@ -671,7 +692,7 @@ void menus(const Painter& p, const Snapshot& s, const MenuState& menu, Arena are
     const char* primary = menu.screen == MenuScreen::BotSetup ? "START MATCH"
         : menu.screen == MenuScreen::VersusSetup ? "JOIN VERSUS DUEL"
         : s.match == Match::Paused ? "RESUME"
-        : isCampaign ? (s.mission && s.mission->nextMissionReady() ? (chapter == MissionChapter::BriarHouse ? "FLY TO TIMBERLINE" : "RETURN TO BRIAR HOUSE")
+        : isCampaign ? (s.mission && s.mission->nextMissionReady() ? (chapter == MissionChapter::BriarHouse ? "FLY TO TIMBERLINE" : "FLY TO THE EXPO CENTER")
                         : s.mission && s.mission->phase == MissionPhase::Failed && s.mission->checkpointStage != MissionCheckpoint::None
                         ? "RETRY CHECKPOINT" : "PLAY AGAIN")
         : "REMATCH";
@@ -823,13 +844,16 @@ bool projectToHud(const Snapshot& s, Vec3 point, float& x, float& y) {
 // edge of the view and points the way.
 void objectiveMarker(const Painter& p, const Snapshot& s, const MissionSnapshot& m) {
     if (!m.hasWaypoint || s.scope > 0.3f || s.ads > 0.7f || s.dead) return;
+    const auto& f = m.field[campaignSeat(s)];
+    const auto waypoint = f.hasRoute ? f.waypoint : m.waypoint;
+    const bool route = f.hasRoute ? f.route : m.waypointIsRoute;
     const bool operation = m.phase == MissionPhase::Operation;
     const bool saddle = operation && m.operation.stage == OperationStage::Steer;
     const bool landing = operation && m.operation.stage == OperationStage::Fight;
     const bool mark = operation && m.operation.stage == OperationStage::Call && m.operation.jammer < 0;
-    const Vec3 target = game_detail::atHeight(m.waypoint, saddle ? 4.f : mark ? .05f : 1.7f);
-    const float range = game_detail::planar(m.waypoint - s.player.position);
-    if (range < (m.waypointIsRoute ? .8f : 2.5f)) return;
+    const Vec3 target = game_detail::atHeight(waypoint, saddle ? 4.f : mark ? .05f : 1.7f);
+    const float range = game_detail::planar(waypoint - s.player.position);
+    if (range < (route ? .8f : 2.5f)) return;
     float x = 0, y = 0;
     const bool ahead = projectToHud(s, target, x, y);
     constexpr float left = 40, right = 760, top = 74, bottom = 326;
@@ -848,7 +872,7 @@ void objectiveMarker(const Painter& p, const Snapshot& s, const MissionSnapshot&
         y = 200.f + dy * k;
     }
     const int cx = int(x), cy = int(y);
-    const uint16_t color = clamped ? muted : operation && !m.waypointIsRoute ? operationColor(m.operation) : accent;
+    const uint16_t color = clamped ? muted : operation && !route ? operationColor(m.operation) : accent;
     for (int r = 6; r <= 7; ++r) {
         p.line(cx - r, cy, cx, cy - r, color);
         p.line(cx, cy - r, cx + r, cy, color);
@@ -866,8 +890,8 @@ void objectiveMarker(const Painter& p, const Snapshot& s, const MissionSnapshot&
         p.line(tipX, tipY, cx + int(ux * 8 + uy * 4), cy + int(uy * 8 - ux * 4), color);
     }
     char label[20];
-    const char* tag = m.waypointIsRoute ? "ROUTE %dM" : saddle ?
-        (game_detail::planarSquared(m.waypoint - m.operation.saddle) < 1.f ? "SADDLE %dM" : "NORTH TURN %dM") :
+    const char* tag = route ? "ROUTE %dM" : saddle ?
+        (game_detail::planarSquared(waypoint - m.operation.saddle) < 1.f ? "SADDLE %dM" : "NORTH TURN %dM") :
         landing ? "LANDING %dM" : mark ? "MARK %dM" : "%dM";
     std::snprintf(label, sizeof(label), tag, int(range + 0.5f));
     const int width = int(std::strlen(label)) * 6;
@@ -953,7 +977,15 @@ void drawSignalMarkers(const Painter& p, const Snapshot& s, const MissionSnapsho
         p.text(std::clamp(cx - width / 2, 4, 796 - width), cy + 10, label, color, 1);
     };
     const auto tint = operationColor(op);
-    if (op.stage == OperationStage::Call) {
+    if (op.stage == OperationStage::ExpoPower) {
+        if (m.field[campaignSeat(s)].riding) mark(mission_detail::expo::bay, 1, playerColor, "PARK HERE %dM", true);
+        else {
+            mark(m.expo.truck, 2, gold, "GENERATOR %dM", false);
+            if (!m.expo.triedCostumes) mark(mission_detail::expo::costumes, 2, gold, "COSTUMES %dM", false);
+        }
+    } else if (op.stage == OperationStage::ExpoTransmit) {
+        mark(mission_detail::expo::ridge, 6, playerColor, "RIDGE %dM", true);
+    } else if (op.stage == OperationStage::Call) {
         if (op.targetSet) mark(op.target, .2f, tint, op.pulled ? "PULLED %dM" : "LANDING %dM", true);
         if (op.painting && op.aimValid) mark(op.aim, 0.f, paper, nullptr, false);
     } else if (op.stage == OperationStage::Steer) {
@@ -966,12 +998,14 @@ void drawSignalMarkers(const Painter& p, const Snapshot& s, const MissionSnapsho
         mark(mission_detail::scout::portChute, .65f, playerColor, "PORT %dM", true);
         mark(mission_detail::scout::starboardChute, .65f, gold, "STARBOARD %dM", true);
     } else if ((op.stage == OperationStage::ScoutBridge || op.stage == OperationStage::ScoutReclaim) && m.flagshipBeam) {
-        mark(op.clearing, .4f, alert, op.clearingBurned ? "CLEARING LOST" : "NORTH CLEARING", false);
+        mark(op.clearing, .4f, alert, m.expo.active ? (op.clearingBurned ? "FIELD LOST" : "STADIUM") :
+             (op.clearingBurned ? "CLEARING LOST" : "NORTH CLEARING"), false);
         mark(op.saddle, .4f, playerColor, "WEST SADDLE", false);
         mark(op.ship, .7f, tint, op.pulled ? "BEAM DRIFT" : "LANDING BEAM", true);
     } else if (op.stage == OperationStage::ScoutDescent) {
         using namespace mission_detail::scout;
         mark(op.clearingBurned ? roadApproach : clearing, .4f, playerColor,
+             m.expo.active ? (op.clearingBurned ? "FAIRGROUND" : "STADIUM") :
              op.clearingBurned ? "SOUTH ROAD" : "NORTH CLEARING", true);
     }
 }
@@ -994,9 +1028,88 @@ void drawSignalPrompt(const Painter& p, const MissionSnapshot& m, const MenuStat
     p.text(x + bw + 13, y + 6, hint, warning ? alert : held ? accent : paper, 1);
 }
 
+void drawFieldHud(const Painter& p, const Snapshot& s, const MenuState& menu,
+                  const MissionSnapshot& m, const FieldView& f) {
+    const auto keys = actionLabels(menu);
+    const bool keyboard = keys.streak[0] == '4';
+    const auto& c = m.expo;
+    const auto stage = m.operation.stage;
+    const auto label = [&](int y, const char* text, uint16_t color) {
+        if (!text || !*text) return;
+        const int half = int(std::strlen(text)) * 3;
+        p.rect(392 - half, y, 16 + half * 2, 16, ink);
+        p.text(400 - half, y + 5, text, color, 1);
+    };
+    char line[80];
+    if (!thermalScope(s) && !m.warningLock && !m.friendlyFireWarn && !s.killConfirm) {
+        if (f.riding) label(61, c.driver == campaignSeat(s) ? "STEER / REVERSE / RELOAD TO RESET TRUCK" : "PASSENGER / LOOK AROUND", gold);
+        else label(61, m.hint ? m.hint : m.purpose, m.hint ? gold : paper);
+    }
+    if (f.supplyRange >= 0) {
+        std::snprintf(line, sizeof(line), f.refillWait > 0 ? "+ CASE IN %dS" : "+ SUPPLY %dM",
+                      int(std::ceil(f.refillWait > 0 ? f.refillWait : f.supplyRange)));
+        p.rect(14, 137, 112, 16, ink);
+        p.text(19, 142, line, playerColor, 1);
+    }
+    if (f.gear.owned && !f.riding) {
+        std::snprintf(line, sizeof(line), "%s / %s", keyboard ? "G" : "RIGHT", f.gear.equipped ? "STOW" : "PULSE");
+        p.rect(654, 362, 131, 16, ink);
+        p.text(664, 367, line, playerColor, 1);
+    }
+    if (f.noticeSeconds > 0 && !thermalScope(s)) label(294, f.notice, playerColor);
+    if (f.use || f.signal) {
+        const char* prompt = f.signal ? f.signal : f.use;
+        if (!f.hintOnly) {
+            std::snprintf(line, sizeof(line), "[%s] %s", f.signal ? keys.signal : keys.streak, prompt);
+            prompt = line;
+        }
+        label(f.signal ? 398 : 418, prompt, gold);
+        if (f.hold > 0) {
+            p.rect(320, 415, 160, 4, panel);
+            p.rect(320, 415, int(f.hold*160), 4, playerColor);
+        }
+    }
+    if (stage == OperationStage::ExpoDecode && f.signal) {
+        std::snprintf(line, sizeof(line), "SIGNAL MATCH   %d / 3", c.decoded);
+        label(257, line, gold);
+        p.rect(315, 275, 170, 10, ink);
+        p.rect(362, 277, 76, 6, playerColor);
+        p.rect(318 + int(160*c.scan), 274, 4, 12, paper);
+    }
+    if (c.active && c.costumeTime > 0) {
+        // Foam eye stalks sag into the wearer's view.
+        for (int sign : {-1, 1}) {
+            const int x = 400 + sign*128 + int(7*std::sin(s.realTime*5));
+            for (int w = -3; w <= 3; ++w) p.line(400+sign*150+w,15,x+w,96,playerColor);
+            for (int r = -15; r <= 15; ++r) {
+                const int half = int(std::sqrt(float(225-r*r)));
+                p.rect(x-half,96+r,2*half+1,1,playerColor);
+            }
+            p.rect(x-8,89,16,15,paper);
+            p.rect(x-4-sign*2,94,8,8,ink);
+        }
+        // Pull the laminated day pass into view only when Dustoff gives the game away.
+        const float since = mission_detail::expo::disguise::reveal - c.costumeTime;
+        if (since >= 0) {
+            const float show = std::clamp(std::min(since, c.costumeTime) * 3.f, 0.f, 1.f);
+            const int x = 24 + int(9*std::sin(6*since)*std::exp(-since));
+            const int y = 475 - int(242*show*(2-show));
+            p.rect(x,y,114,88,ink);
+            p.rect(x+3,y+3,108,82,paper);
+            p.rect(x+3,y+3,108,20,playerColor);
+            p.rect(x+47,y+5,20,4,ink);
+            p.text(x+27,y+12,"SPACE EXPO",ink,1);
+            p.text(x+15,y+30,"VISITOR",ink,2);
+            p.text(x+15,y+53,campaignSeat(s) ? "DELTA / 02" : "DELTA / 01",ink,1);
+            for (int j=0; j<22; ++j) p.rect(x+14+j*4,y+66,1+(j*7%5)%3,11,ink);
+        }
+    }
+}
+
 void drawMissionHud(const Painter& p, const Assets& assets, const Snapshot& s, const MenuState& menu) {
     const auto& m = *s.mission;
     const bool inIntro = m.phase == MissionPhase::Intro;
+    const auto& field = m.field[campaignSeat(s)];
     // Cutscenes (the wake-up and the exfil) strip the combat HUD back to the story.
     const bool piloting = m.operation.stage == OperationStage::ScoutFlight;
 #ifdef FOD_LOCAL_DUEL
@@ -1010,7 +1123,7 @@ void drawMissionHud(const Painter& p, const Assets& assets, const Snapshot& s, c
     const float shock = playerPlasmaShock(s);
     if (!cutscene) {
         scope(p, s);
-        reticle(p, s);
+        if (!field.riding) reticle(p, s);
     }
     // Concussion wake-up eyelid bars, heartbeat vignette, and cinematic letterbox framing.
     if (m.concussion > 0.01f) {
@@ -1165,8 +1278,9 @@ void drawMissionHud(const Painter& p, const Assets& assets, const Snapshot& s, c
                hp > 45 ? playerColor : hp > 20 ? gold : alert);
         p.text(665, 385, hpText, hp > 25 ? paper : alert, 1);
         p.rect(654, 403, 131, 48, panel);
-        p.text(665, 410, s.weapon == Weapon::Mp44 ? "MP44" : s.weapon == Weapon::Sniper ? "M40A3" : "USP .45", muted, 1);
-        p.text(665, 426, ammo, s.clip ? paper : alert, 2);
+        if (field.gear.equipped) std::snprintf(ammo, sizeof(ammo), "%02u / %02u", unsigned(field.gear.charge), unsigned(FieldGear::capacity));
+        p.text(665, 410, field.gear.equipped ? "GRAVITY PULSE" : s.weapon == Weapon::Mp44 ? "MP44" : s.weapon == Weapon::Sniper ? "M40A3" : "USP .45", muted, 1);
+        p.text(665, 426, ammo, (field.gear.equipped ? field.gear.charge : s.clip) ? paper : alert, 2);
     } else if (s.dead) {
         p.rect(288, 407, 224, 31, panel);
         std::string_view status = "OPERATIVE DOWN";
@@ -1190,7 +1304,8 @@ void drawMissionHud(const Painter& p, const Assets& assets, const Snapshot& s, c
     }
     if (!cutscene && !s.dead) {
         drawSignalMarkers(p, s, m);
-        if (!support) drawSignalPrompt(p, m, menu, m.operation.painting);
+        if (!support && !field.signal) drawSignalPrompt(p, m, menu, m.operation.painting);
+        if (m.campaign && s.device == Device::None) drawFieldHud(p, s, menu, m, field);
     }
     // Subtitles always show, since people talk over the action; the setting only mutes radio sound.
     drawRadioBanner(p, m);
@@ -1199,7 +1314,7 @@ void drawMissionHud(const Painter& p, const Assets& assets, const Snapshot& s, c
         const int x = 400 + int(std::sin(bearing) * 64), y = 240 - int(std::cos(bearing) * 64);
         p.rect(x - 3, y - 3, 7, 7, alert);
     }
-    if (!cutscene && !support) drawReadyStreak(p, s, menu);
+    if (!cutscene && !support && !field.use) drawReadyStreak(p, s, menu);
     if (s.device == Device::Transmitter) {
         p.rect(298, 378, 203, 71, panel);
         p.rect(298, 378, 203, 3, accent);

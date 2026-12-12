@@ -67,6 +67,7 @@ public:
     void useGeometry(const ArenaGeometry& geometry) {
         if (geometry_ == &geometry) return;
         geometry_ = &geometry;
+        open_ = false;
         size_ = geometry.navNodes.size();
         g_.resize(size_);
         f_.resize(size_);
@@ -78,6 +79,7 @@ public:
             [](const NavNode& a, const NavNode& b) { return a.position.x < b.position.x; });
     }
 
+    void openPartition(bool open) { open_ = open; }
     bool valid(int n) const { return n >= 0 && n < int(size_) && geometry_->navNodes[n].walkable; }
     int size() const { return int(size_); }
     const NavNode& node(int i) const { return geometry_->navNodes[i]; }
@@ -145,10 +147,12 @@ public:
             }
             const auto& from = node(here);
             for (uint32_t i = from.first; i < from.first + from.count; ++i) {
-                const auto& edge = geometry_->navEdges[i];
-                const int to = int(edge.to);
+                if (!open_ && (from.partitionEdges & (1u << (i - from.first)))) continue;
+                const int to = geometry_->navDestination(here, i);
                 if (state_[to] == 2) continue;
-                const double cost = double(g_[here]) + edgeCost(edge.cost);
+                const float costHere = geometry_->gridLinks.empty() ? geometry_->navEdges[i].cost :
+                                       planar(node(to).position - from.position);
+                const double cost = double(g_[here]) + edgeCost(costHere);
                 if (cost >= (state_[to] == 1 ? g_[to] : infinity)) continue;
                 g_[to] = float(cost);
                 f_[to] = float(cost + distance(to, goal));
@@ -168,6 +172,7 @@ private:
     static constexpr double step = 1.2;
     static constexpr double diagonal = step * 1.4142135623730951;
     const ArenaGeometry* geometry_ = nullptr;
+    bool open_ = false;
     size_t size_;
     std::vector<float> g_, f_;
     std::vector<int> parent_;

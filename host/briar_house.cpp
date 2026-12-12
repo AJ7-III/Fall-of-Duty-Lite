@@ -2,6 +2,8 @@
 #include "briar_mission_data.hpp"
 #include "timberline_data.hpp"
 #include "scout_data.hpp"
+#include "expo_data.hpp"
+#include "hud_font.hpp"
 
 #include "assets.hpp"
 #include "game_world.hpp"
@@ -2785,6 +2787,9 @@ void navigation(ArenaGeometry& geometry, NavGrid spec, Vec3 spawn) {
     using namespace game_detail;
     const World world(geometry);
     const auto [columns, rows, stride, originX, originY] = spec;
+    // Adjacent samples differ by at most rows + 1 indices, even after blocked samples are skipped.
+    const bool compact = rows < 127;
+    const auto linkCount = [&] { return uint32_t(compact ? geometry.gridLinks.size() : geometry.navEdges.size()); };
     std::vector<int> grid(size_t(columns * rows), -1);
     for (int x = 0; x < columns; ++x) {
         for (int y = 0; y < rows; ++y) {
@@ -2806,7 +2811,7 @@ void navigation(ArenaGeometry& geometry, NavGrid spec, Vec3 spawn) {
             const int source = grid[size_t(x * rows + y)];
             if (source < 0) continue;
             auto& from = geometry.navNodes[source];
-            from.first = uint32_t(geometry.navEdges.size());
+            from.first = linkCount();
             for (int dx = -1; dx <= 1; ++dx) {
                 for (int dy = -1; dy <= 1; ++dy) {
                     if ((!dx && !dy) || x + dx < 0 || x + dx >= columns || y + dy < 0 || y + dy >= rows) continue;
@@ -2814,10 +2819,11 @@ void navigation(ArenaGeometry& geometry, NavGrid spec, Vec3 spawn) {
                     if (destination < 0) continue;
                     const auto to = geometry.navNodes[destination].position;
                     if (world.walkBlocked(from.position, to)) continue;
-                    geometry.navEdges.push_back({uint32_t(destination), planar(to - from.position)});
+                    if (compact) geometry.gridLinks.push_back(int8_t(destination - source));
+                    else geometry.navEdges.push_back({uint32_t(destination), planar(to - from.position)});
                 }
             }
-            from.count = uint32_t(geometry.navEdges.size()) - from.first;
+            from.count = linkCount() - from.first;
         }
     }
 
@@ -2832,7 +2838,7 @@ void navigation(ArenaGeometry& geometry, NavGrid spec, Vec3 spawn) {
     for (size_t i = 0; i < reachable.size(); ++i) {
         const auto& node = geometry.navNodes[reachable[i]];
         for (uint32_t j = node.first; j < node.first + node.count; ++j) {
-            const auto to = geometry.navEdges[j].to;
+            const auto to = geometry.navDestination(int(reachable[i]), j);
             if (visited[to]) continue;
             visited[to] = 1;
             reachable.push_back(to);
@@ -2851,7 +2857,7 @@ uint64_t meshBytes(const Mesh& mesh) {
 uint64_t geometryBytes(const ArenaGeometry& g) {
     uint64_t bytes = meshBytes(g.world) + allocated(g.shotVertices) + allocated(g.shotIndices) +
                      allocated(g.shotSurfaces) + allocated(g.shotChunks) + allocated(g.obstacles) +
-                     allocated(g.navNodes) + allocated(g.navEdges) + allocated(g.lamps) + allocated(g.glassHits) +
+                     allocated(g.navNodes) + allocated(g.navEdges) + allocated(g.gridLinks) + allocated(g.lamps) + allocated(g.glassHits) +
                      allocated(g.fires) + allocated(g.roadFlares) + allocated(g.smoke) + allocated(g.mist) +
                      allocated(g.hillside) + allocated(g.propInstances);
     for (const auto& prop : g.propInstances) bytes += allocated(prop.paintMaterials);
@@ -2863,10 +2869,12 @@ uint64_t arenaBytes(const Assets& a) {
                      allocated(a.commanderUniform) + allocated(a.enforcerUniform) + allocated(a.thermalUniform) +
                      allocated(a.alienGuardArm);
     if (a.timberline) bytes += sizeof(ArenaGeometry) + geometryBytes(*a.timberline);
+    if (a.expo) bytes += sizeof(ArenaGeometry) + geometryBytes(*a.expo);
     if (a.scoutInterior) bytes += sizeof(ArenaGeometry) + geometryBytes(*a.scoutInterior);
     for (const auto* mesh : {&a.alienTrooper, &a.alienEnforcer, &a.alienDrone, &a.alienRayGun, &a.alienRayRings,
                              &a.alienHeavyRayGun, &a.alienHeavyRayRings, &a.alienUplink, &a.alienUplinkCore, &a.civilianMesh,
-                             &a.relayTerminal, &a.scoutCargoCrate,
+                             &a.relayTerminal, &a.scoutCargoCrate, &a.generatorTruck, &a.truckWheel, &a.expoDish,
+                             &a.crystalWall, &a.costume, &a.supplyCase, &a.scoreSegment, &a.fieldLamp,
                              &a.transportHelo, &a.transportRotor, &a.shipBoxTruck, &a.shipBoxCar, &a.shipBoxCrate,
                              &a.shipBoxPallet, &a.shipBoxBarrel, &a.shipBoxLamp, &a.shipBoxContainer}) {
         bytes += meshBytes(*mesh);
@@ -3536,6 +3544,8 @@ void finalizeProceduralMesh(Mesh& mesh) {
     mesh.chunks = {{bounds, 0, uint32_t(mesh.triangles.size())}};
     mesh.triangles.shrink_to_fit();
 }
+
+#include "expo_art.inc"
 
 void buildScoutCargo(Mesh& mesh, uint16_t firstMat) {
     const auto mat = [firstMat](Surface s) { return uint16_t(firstMat + s); };
@@ -5501,6 +5511,9 @@ void buildBriarHouse(Assets& assets, BriarHouseMode mode, CampaignArt art) {
         assets.textures.resize(assets.briarBaseline.textures);
         assets.audio.resize(assets.briarBaseline.audio);
     }
+    assets.expo.reset();
+    for (auto mesh : {&assets.costume, &assets.generatorTruck, &assets.truckWheel, &assets.expoDish,
+                      &assets.crystalWall, &assets.supplyCase, &assets.scoreSegment, &assets.fieldLamp}) *mesh = {};
     assets.timberline.reset();
     assets.scoutInterior.reset();
     assets.propInstances.clear();
@@ -5512,6 +5525,7 @@ void buildBriarHouse(Assets& assets, BriarHouseMode mode, CampaignArt art) {
     assets.obstacles = decltype(assets.obstacles){};
     assets.navNodes = decltype(assets.navNodes){};
     assets.navEdges = decltype(assets.navEdges){};
+    assets.gridLinks = {};
     assets.lamps = decltype(assets.lamps){};
     assets.glassHits = decltype(assets.glassHits){};
     assets.alienTrooper = {};
@@ -5610,7 +5624,7 @@ void buildBriarHouse(Assets& assets, BriarHouseMode mode, CampaignArt art) {
                campaign ? position(368, 305) : assets.spawns[0].position);
     if (campaign) {
         assets.navNodes.shrink_to_fit();
-        assets.navEdges.shrink_to_fit();
+        assets.gridLinks.shrink_to_fit();
         auto remote = std::make_shared<ArenaGeometry>();
         remote->extent = mission_detail::timberline::extent;
         remote->spawns[0] = {mission_detail::timberline::dismount, 0};
@@ -5620,7 +5634,7 @@ void buildBriarHouse(Assets& assets, BriarHouseMode mode, CampaignArt art) {
         remote->world.triangles.shrink_to_fit();
         navigation(*remote, {39, 98, 30, -254, -1777.5f}, mission_detail::timberline::dismount);
         remote->navNodes.shrink_to_fit();
-        remote->navEdges.shrink_to_fit();
+        remote->gridLinks.shrink_to_fit();
         assets.timberline = std::move(remote);
         auto scout = std::make_shared<ArenaGeometry>();
         scout->extent = {19, 31};
@@ -5631,8 +5645,9 @@ void buildBriarHouse(Assets& assets, BriarHouseMode mode, CampaignArt art) {
         navigation(*scout, {28, 44, 28, -48, -371.5f}, mission_detail::scout::entry);
         scout->world.triangles.shrink_to_fit();
         scout->navNodes.shrink_to_fit();
-        scout->navEdges.shrink_to_fit();
+        scout->gridLinks.shrink_to_fit();
         assets.scoutInterior = std::move(scout);
+        buildExpo(assets, builder);
         buildAlienMeshes(assets, briarFirstMaterial);
 #ifndef ESP_PLATFORM
         if (desktopArt) {

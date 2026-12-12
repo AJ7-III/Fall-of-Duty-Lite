@@ -4,6 +4,7 @@
 #include "game_data.hpp"
 #include "light.hpp"
 #include "mission.hpp"
+#include "expo_data.hpp"
 #include "scout_data.hpp"
 #ifndef ESP_PLATFORM
 #include "timberline_data.hpp"
@@ -525,7 +526,7 @@ struct Renderer::Impl {
         uint64_t bytes() const { return light.bytes() + normals.capacity() * sizeof(Vec3) + levels.capacity(); }
     };
     const ArenaGeometry* geometry = &assets;
-    TerrainLighting briarLighting, timberLighting, scoutLighting;
+    TerrainLighting briarLighting, timberLighting, scoutLighting, expoLighting;
     const TerrainLighting* terrain = &briarLighting;
     bool timberline = false;
     bool aboardScout = false;
@@ -695,6 +696,16 @@ struct Renderer::Impl {
             chunks = std::max(chunks, remote.world.chunks.size());
             prepareTerrain(remote, timberLighting);
         }
+        if (source.expo) {
+            const auto& hall = *source.expo;
+            landscapeAlpha = std::max(landscapeAlpha, alphaCount(hall.world));
+            chunks = std::max(chunks, hall.world.chunks.size());
+            for (auto mesh : {&source.generatorTruck, &source.truckWheel, &source.expoDish,
+                              &source.crystalWall, &source.fieldLamp, &source.supplyCase, &source.scoreSegment,
+                              &source.costume, &source.alienRayGun, &source.alienRayRings})
+                vertices = std::max(vertices, mesh->vertexCount());
+            prepareTerrain(hall, expoLighting);
+        }
         if (source.scoutInterior) {
             const auto& scout = *source.scoutInterior;
             landscapeAlpha = std::max(landscapeAlpha, alphaCount(scout.world));
@@ -746,6 +757,7 @@ struct Renderer::Impl {
                 }
             };
             buildMapMips(source);
+            if (source.expo) buildMapMips(*source.expo);
             if (source.timberline) buildMapMips(*source.timberline);
             if (source.scoutInterior) buildMapMips(*source.scoutInterior);
 #ifndef ESP_PLATFORM
@@ -3420,10 +3432,13 @@ struct Renderer::Impl {
         drawEnergyOrb(beam.foot + Vec3{0, .14f, 0}, beam.spread * .36f, beam.power * .71f, beam.palette);
     }
 
+#include "render_field.inc"
+
     void drawOperationEffects(const Snapshot& state) {
         const auto& m = *state.mission;
         const auto& op = m.operation;
         const float time = float(state.realTime);
+        if (m.campaign) fieldEffects(state,time);
         const Vec3 flagshipEmitter = fleetTransform(m, 0, time)(fleetHulls[0].emitter());
         const bool operation = m.phase == MissionPhase::Operation;
         if (operation && scoutStage(op.stage)) {
@@ -3507,7 +3522,7 @@ struct Renderer::Impl {
                 drawGlowDisc(core, 2.15f, rgb(228, 247, 255), rgb(78, 158, 255), .62f, false);
             }
             if (m.scout.groundSecured && op.clearingBurned && !aboardScout) {
-                constexpr Vec3 burnedPad{-5.3f, 0, 21.625f};
+                const Vec3 burnedPad = m.expo.active ? mission_detail::expo::field : Vec3{-5.3f, 0, 21.625f};
                 for (int i = 0; i < 4; ++i) {
                     const float angle = float(i) * 2.4f;
                     const Vec3 ember = burnedPad + Vec3{std::cos(angle) * 2.6f, .45f, std::sin(angle) * 2.6f};
@@ -3683,7 +3698,10 @@ struct Renderer::Impl {
             } else if (state.mission->phase == MissionPhase::Operation &&
                        state.mission->chapter == MissionChapter::Array &&
                        state.mission->operation.stage >= OperationStage::Door) {
-                rainSquall(time, .3f + .35f * state.mission->operation.lock, gust);
+                const auto eye = state.camera.position;
+                const bool inEntryHall = state.mission->scene() == ArenaScene::Expo && eye.y < 7.f &&
+                    std::abs(eye.x) < 12.f && eye.z > -32.f && eye.z < -12.f;
+                if (!inEntryHall) rainSquall(time, .3f + .35f * state.mission->operation.lock, gust);
             }
         }
         recordRasterTime(start);
@@ -3823,12 +3841,13 @@ struct Renderer::Impl {
         const auto& camera = title ? overview : state.camera;
         view = makeView(camera, width, height, 0.10f);
         thermal = !assets.thermalUniform.empty() && thermalScope(state);
-        const auto scene = !title && state.mission ? missionScene(state.mission->chapter, state.mission->operation.stage)
+        const auto scene = !title && state.mission ? state.mission->scene()
                                                   : ArenaScene::Estate;
         timberline = scene == ArenaScene::Timberline && bool(assets.timberline);
         aboardScout = scene == ArenaScene::Scout && bool(assets.scoutInterior);
         geometry = &assets.geometry(scene);
-        terrain = aboardScout ? &scoutLighting : timberline ? &timberLighting : &briarLighting;
+        terrain = aboardScout ? &scoutLighting : timberline ? &timberLighting :
+                  scene == ArenaScene::Expo ? &expoLighting : &briarLighting;
 #ifndef ESP_PLATFORM
         desktopLighting = enhanced && !thermal && terrain->light.reflection && (width > 400 || assets.desktopScenery);
 #endif
@@ -3875,7 +3894,15 @@ struct Renderer::Impl {
 #endif
         if (!title) {
             if (missionActive) {
-                for (const auto& ma : state.mission->actors) drawMissionActor(ma, state);
+                if (state.mission->campaign) drawFieldObjects(state);
+                for (size_t i = 0; i < state.mission->actors.size(); ++i) {
+                    const auto& ma = state.mission->actors[i];
+                    if (state.mission->lift[i] > 0) {
+                        auto airborne = ma;
+                        airborne.actor.position.y += state.mission->lift[i];
+                        drawMissionActor(airborne, state);
+                    } else drawMissionActor(ma, state);
+                }
 #ifdef FOD_LOCAL_DUEL
                 if (state.campaignSeat >= 0 &&
                     !drawCampaignPerson(state.rival, state, state.campaignSeat == 0 ? CampaignHuman::Partner
@@ -4041,7 +4068,7 @@ struct Renderer::Impl {
         }
         if (assets.arena == Arena::ShipBox) weather(state);
         const bool weaponHidden = missionActive &&
-            (state.mission->operation.stage == OperationStage::ScoutFlight ||
+            (state.mission->field[campaignSeat(state)].riding || state.mission->operation.stage == OperationStage::ScoutFlight ||
              (state.lower >= 0.99f && (state.mission->phase == MissionPhase::Intro || state.mission->cinematic)));
         if (!title && !state.dead && !weaponHidden && state.device == Device::None && state.scope < 0.6f &&
             !assets.weapon[size_t(state.weapon)].triangles.empty()) {
@@ -4060,7 +4087,15 @@ struct Renderer::Impl {
                               state.player.motion.x * view.forward.x + state.player.motion.z * view.forward.z};
             Camera firstPerson{{}, 0, 0, state.camera.fov};
             view = makeView(firstPerson, width, height, 0.012f);
-            drawWeapon(state, travel);
+            if (missionActive && state.mission->field[campaignSeat(state)].gear.equipped) {
+                const auto& field = state.mission->field[campaignSeat(state)];
+                auto pose = orientation({.17f,-.21f + .009f*std::sin(float(state.realTime)*3),.28f-field.pulse*.055f},
+                                        -.13f,-.045f,-.08f);
+                pose.x *= .62f;
+                pose.y *= .62f;
+                pose.z *= .62f;
+                drawPulseGear(state, pose, float(state.realTime)*3.f + field.pulse*4, MeshSpace::View);
+            } else drawWeapon(state, travel);
             draw(solid, true);
             draw(translucent, false);
         }
@@ -4095,7 +4130,7 @@ uint64_t Renderer::workingBytes() const {
     uint64_t duskSky = 0;
     for (const auto& face : impl_->sunsetSky) duskSky += face.capacity() * sizeof(uint16_t);
     return sizeof(Impl) + mips + duskSky + impl_->briarLighting.bytes() + impl_->timberLighting.bytes() +
-           impl_->scoutLighting.bytes() +
+           impl_->scoutLighting.bytes() + impl_->expoLighting.bytes() +
            (impl_->depth.capacity() + impl_->edgeRow.capacity() + impl_->tileMin.capacity()) * sizeof(uint16_t) +
            impl_->airSprites.capacity() * sizeof(Impl::AirSprite) +
            impl_->firePatterns.capacity() * sizeof(Impl::FirePattern) +

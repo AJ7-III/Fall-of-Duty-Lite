@@ -1,6 +1,22 @@
 # The Array recording cues
 
-Record these against the new Mission 3 sequence. The game already shows the matching subtitles. Keep each take isolated and use the existing character voices and clean recording style.
+## Summit Valley Expo Center
+
+The new lines are captions pending recording. Follow the in-game timing in [the Timberline departure](../mission_operations.cpp), [the expo](../mission_expo.cpp) and [scout recovery](../mission_scout.cpp). Keep the scanner’s two counts separate. Delta joins both the solo player and the co-op pair.
+
+| Moment | Speaker | Line | Delivery |
+| --- | --- | --- | --- |
+| Leaving Timberline with Nora | Nora | “They’ve cut us off from Briar House. My bigger dish is at the Space Expo.” | Give Dustoff a new destination. |
+| Leaving Timberline without Nora | Delta-1 | “Briar House is cut off. Nora’s notes show a bigger dish at the Space Expo.” | Reading from her notes. |
+| Costume stand | Delta-1 | “Grab those costumes. We’re gonna blend right in.” | Absolute confidence. |
+| Scan in solo | Alien scanner | “Two humans detected.” | Flat and immediate. |
+| Scan in co-op | Alien scanner | “Three humans detected.” | Same cadence. |
+| After the scan | Delta-1 | “How the hell did they know?” | Genuinely puzzled. |
+| Badge reveal | Dustoff-1 | “You’re still wearing your convention badges.” | Calm, as if pointing out a missed turn. |
+
+## Earlier estate and shared scout recordings
+
+The estate approaches and landing calls below belong to the earlier scenarios. The beam, boarding, cargo and bridge cues still apply on the expo route. Keep the old recordings associated with their original cue IDs.
 
 | Cue | Speaker | Exact line | Trigger and delivery |
 | --- | --- | --- | --- |

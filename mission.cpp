@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -130,7 +131,10 @@ void MissionController::resetAll() {
     guardHintShown_ = false;
     interruptPraised_ = false;
     mistRemarked_ = false;
-    resupplyReadyAt_ = 0;
+    resupplyReadyAt_ = pulseReadyAt_ = drySince_ = {};
+    actionTime_ = {};
+    routePartnerAt_ = hintAt_ = 0;
+    fieldScene_ = -1;
     roarReadyAt_ = 0;
     exfil_ = false;
     exfilCue_ = 0;
@@ -580,6 +584,8 @@ bool MissionController::spawnReinforcement(const Snapshot& snap, MissionHost& ho
 
 void MissionController::saveCheckpoint(MissionCheckpoint stage) {
     checkpoint_.stage = stage;
+    checkpoint_.expo = state_.expo;
+    for (size_t i = 0; i < state_.field.size(); ++i) checkpoint_.gear[i] = state_.field[i].gear;
     state_.checkpointStage = stage;
     checkpoint_.kills = state_.aliensKilled;
     checkpoint_.criticalKills = state_.criticalKills;
@@ -618,6 +624,9 @@ CampaignProgress MissionController::nextProgress() const {
 #ifdef FOD_LOCAL_DUEL
     progress.coOp = coOp_;
 #endif
+    progress.version = 2;
+    progress.reserved = familyFlags_ | uint8_t(state_.field[0].gear.owned) |
+                        uint8_t(progress.coOp && state_.field[1].gear.owned ? 2 : 0);
     progress.seconds = state_.earlierMissionSeconds + state_.missionSeconds;
     return progress;
 }
@@ -633,6 +642,8 @@ void MissionController::restoreBoundary(const CampaignProgress& progress) {
     state_.civiliansSaved = progress.saved;
     state_.civiliansBoarded = progress.boarded;
     noraAlive_ = progress.noraStayed;
+    familyFlags_ = progress.reserved & (benAboard | waltAboard);
+    for (int i = 0; i < 2; ++i) state_.field[i].gear.owned = (progress.reserved & (1 << i)) != 0;
     legacyArray_ = legacyScout_ = false;
     for (auto& sec : sectors_) sec = {};
     sectors_[nora].civSlot = nora + 1;
@@ -696,7 +707,13 @@ void MissionController::start(uint32_t seed, int difficulty, MissionStart mode, 
         legacyArray_ = false;
         legacyScout_ = false;
     }
+    const auto previousField = state_.field;
     resetAll();
+    if (!retry && !advance) familyFlags_ = 0;
+    for (size_t i = 0; i < state_.field.size(); ++i) {
+        if (retry) state_.field[i].gear = checkpoint_.gear[i];
+        else if (advance && previousField[i].gear.owned) state_.field[i].gear = {true, false, FieldGear::capacity};
+    }
 #ifdef FOD_LOCAL_DUEL
     coOp_ = snap.campaignSeat == 0;
 #endif
@@ -709,7 +726,18 @@ void MissionController::start(uint32_t seed, int difficulty, MissionStart mode, 
     state_.chapter = chapter;
     state_.earlierMissionSeconds = earlierSeconds;
     state_.civiliansTotal = 3;
-    snap.brokenGlass |= (uint64_t(1) << 2) | (uint64_t(1) << 3) | (uint64_t(1) << 4);
+    // Resolve the map once, before spawning agents or querying any paths, including deck retries.
+    const bool atExpo = chapter == MissionChapter::Array && !legacyScout_ && !legacyArray_;
+    assert(!atExpo || assets_.expo);
+    state_.expo.active = atExpo && bool(assets_.expo);
+    if (retry) {
+        state_.operation.stage = checkpoint_.operationStage;
+        if (state_.expo.active) state_.expo = checkpoint_.expo;
+    }
+    host.useMissionScene(state_.scene());
+    host.openPartition(state_.expo.open);
+    enterField();
+    if (!state_.expo.active) snap.brokenGlass |= (uint64_t(1) << 2) | (uint64_t(1) << 3) | (uint64_t(1) << 4);
     if (chapter != MissionChapter::BriarHouse) {
         state_.civiliansSaved = saved;
         state_.civiliansBoarded = boarded;
@@ -717,8 +745,11 @@ void MissionController::start(uint32_t seed, int difficulty, MissionStart mode, 
         if (chapter == MissionChapter::Array &&
             (legacyScout_ || (retry && scoutStage(checkpoint_.operationStage))))
             startScoutOperation(snap, playerPosOut, playerYawOut, host, retry);
+        else if (state_.expo.active)
+            startExpo(snap, playerPosOut, playerYawOut, host, retry);
         else
             startOperation(snap, playerPosOut, playerYawOut, host, retry);
+        updateGuidance(playerPosOut, nullptr);
         return;
     }
 
@@ -1066,19 +1097,6 @@ void MissionController::updateCommander(Snapshot& snap, double dt, MissionHost& 
         return;
     }
 
-    // Field resupply: if the player is running dry during Rescue or Extraction and closes on Delta-1,
-    // he tosses fresh magazines so sustained firefights stay tactical instead of stalling out.
-    if (!snap.dead && (state_.phase == MissionPhase::Rescue || state_.phase == MissionPhase::Uplink ||
-                       state_.phase == MissionPhase::Extraction || state_.phase == MissionPhase::Boarding ||
-                       state_.phase == MissionPhase::Operation) &&
-        elapsed_ >= resupplyReadyAt_ && snap.reserve <= 15 && snap.clip <= 8 &&
-        planarSquared(snap.player.position - cmd.actor.position) < 4.2f * 4.2f) {
-        resupplyReadyAt_ = elapsed_ + 26.0;
-        host.refillPlayer(false);
-        setTacticalCallout("DELTA-1 RESUPPLY", calloutGold, 1.8f);
-        setRadio(Line::DeltaFreshMags, 1.8f, host, true, RadioChatter);
-    }
-
     if (timberlineRetreat(state_)) {
         const int contact = state_.operation.spotted;
         if (contact >= 4) {
@@ -1409,6 +1427,10 @@ void MissionController::updateAlien(int slot, const Snapshot& snap, double dt, b
     if (!a.used) return;
     const bool drone = a.role == MissionRole::AlienDrone;
     const bool heavy = !drone && a.variant > 0;
+    if (!a.dead && a.suspendedUntil > elapsed_) {
+        a.actor.speed = a.gunCharge = 0;
+        return;
+    }
     if (a.dead) {
         a.deathElapsed += dt;
         a.gunCharge = 0;
@@ -1764,6 +1786,9 @@ bool MissionController::survivorAlive(int sector) const {
 }
 
 void MissionController::refreshCivilianTotals() {
+    familyFlags_ = 0;
+    if (agents_[sectors_[ben].civSlot].civilian == CivilianOutcome::Boarded) familyFlags_ |= benAboard;
+    if (agents_[sectors_[walt].civSlot].civilian == CivilianOutcome::Boarded) familyFlags_ |= waltAboard;
     state_.civiliansSaved = state_.civiliansLost = state_.civiliansBoarded = 0;
     for (const auto& sec : sectors_) {
         const auto outcome = agents_[sec.civSlot].civilian;
@@ -2308,6 +2333,13 @@ void MissionController::damageAgent(int slot, float amount, bool critical, bool 
         a.token = false;
         a.overcharging = false;
         a.gunCharge = 0;
+        if (state_.campaign && a.role == MissionRole::AlienTrooper) {
+            auto& drops = state_.salvage;
+            auto& drop = *std::min_element(drops.begin() + 1, drops.end(),
+                [](const FieldDrop& x, const FieldDrop& y) { return x.life < y.life; });
+            drop = {a.actor.position, 0, 40.f};
+            drop.position.y = world_.groundHeight(drop.position);
+        }
         ++state_.aliensKilled;
         state_.aliensRemaining = livingAliens();
         if (fromPlayer) {
@@ -2528,6 +2560,26 @@ int MissionController::nextSector() const {
     return -1;
 }
 
+Vec3 MissionController::routeTo(Vec3 from, Vec3 goal) {
+    const float clearance = state_.phase == MissionPhase::Operation ? operationPlayerClearance : .42f;
+    if (!world_.walkBlocked(from, goal, clearance) ||
+        !nav_.path(nav_.nearest(from), nav_.nearest(goal), route_)) return goal;
+    Vec3 waypoint = goal;
+    // Advance through visible nodes without sending either player into blind corners.
+    for (const int node : route_) {
+        const Vec3 pos = nav_.node(node).position;
+        const float distance2 = planarSquared(pos - from);
+        if (distance2 < .8f * .8f) continue;
+        if (world_.walkBlocked(from, pos, clearance)) {
+            if (planarSquared(waypoint - goal) > .25f) break;
+            continue;
+        }
+        waypoint = pos;
+        if (distance2 >= 5.f * 5.f) break;
+    }
+    return waypoint;
+}
+
 void MissionController::updateWaypoint(const Snapshot& snap) {
     if (state_.phase != MissionPhase::Operation) state_.holdRadius = 0.f;
     if (exfil_) return;
@@ -2597,24 +2649,10 @@ void MissionController::updateWaypoint(const Snapshot& snap) {
     const bool changedGoal = !state_.hasWaypoint || planarSquared(routeGoal_ - goal) > .25f;
     const bool moved = planarSquared(routeFrom_ - player) > .8f * .8f;
     if (changedGoal || (elapsed_ >= routeReadyAt_ && moved)) {
-        const float clearance = state_.phase == MissionPhase::Operation ? operationPlayerClearance : .42f;
         routeReadyAt_ = elapsed_ + .35;
         routeFrom_ = player;
-        routeGoal_ = routeWaypoint_ = goal;
-        if (world_.walkBlocked(player, goal, clearance) &&
-            nav_.path(nav_.nearest(player), nav_.nearest(goal), route_)) {
-            for (const int node : route_) {
-                const Vec3 pos = nav_.node(node).position;
-                if (planarSquared(pos - player) < .8f * .8f) continue;
-                if (world_.walkBlocked(player, pos, clearance)) {
-                    if (planarSquared(routeWaypoint_ - goal) > .25f) break;
-                    continue;
-                }
-                routeWaypoint_ = pos;
-                // Advance through visible nodes without sending the player into blind corners.
-                if (planarSquared(pos - player) >= 5.f * 5.f) break;
-            }
-        }
+        routeGoal_ = goal;
+        routeWaypoint_ = routeTo(player, goal);
     }
     state_.hasWaypoint = true;
     state_.waypoint = routeWaypoint_;
@@ -2782,7 +2820,7 @@ void MissionController::updateRescue(Snapshot& snap, MissionHost& host) {
                             planarSquared(player - sectors_[nora].center) < 17.5f * 17.5f;
     if (next < 0 || (!state_.uplinkVisible && atReceiver)) {
         if (state_.civiliansSaved > 0 || next >= 0) {
-            if (snap.clip <= 8 && snap.reserve <= 15) {
+            if (!state_.campaign && snap.clip <= 8 && snap.reserve <= 15) {
                 host.refillPlayer(false);
                 setTacticalCallout("DELTA-1 RESUPPLY", calloutGold, 1.8f);
             }
@@ -2947,6 +2985,10 @@ void MissionController::checkPhaseTransitions(Snapshot& snap, double dt, Mission
 void MissionController::step(Snapshot& snap, const Input& input, double dt, bool playerFired,
                              MissionHost& host, MissionPartner partner) {
     stepSimulation(snap, input, dt, playerFired, host, partner);
+    if (state_.active) {
+        if (fieldScene_ != int(state_.scene())) enterField();
+        updateGuidance(snap.player.position, partner.view);
+    }
 #ifndef ESP_PLATFORM
     if (state_.active && assets_.hasDesktopCampaignArt()) updateNpcMotion(snap, float(dt));
 #endif
@@ -3120,6 +3162,18 @@ void MissionController::stepSimulation(Snapshot& snap, const Input& input, doubl
         updateOverwatch(snap, dt, playerFired || partner.fired, host);
     }
 
+    if (state_.campaign && state_.operation.stage != OperationStage::ScoutFlight)
+        updateField(snap, input, partner, host, float(dt));
+    else if (!state_.campaign && !snap.dead && state_.phase >= MissionPhase::Rescue &&
+             state_.phase != MissionPhase::Incoming && elapsed_ >= resupplyReadyAt_[0] &&
+             snap.reserve <= 15 && snap.clip <= 8 && agents_[0].used && !agents_[0].dead &&
+             planarSquared(snap.player.position - agents_[0].actor.position) < 4.2f * 4.2f) {
+        // Standalone Briar House uses the original resupply and callout.
+        resupplyReadyAt_[0] = elapsed_ + 26.;
+        host.refillPlayer(false);
+        setTacticalCallout("DELTA-1 RESUPPLY", calloutGold, 1.8f);
+        setRadio(Line::DeltaFreshMags, 1.8f, host, true, RadioChatter);
+    }
     plannedThisTick_ = false;
     assignAttackTokens(snap, partner.view);
     updateDishPulse(dt, host);
@@ -3128,6 +3182,12 @@ void MissionController::stepSimulation(Snapshot& snap, const Input& input, doubl
     for (int i = 4; i < int(agents_.size()); ++i) {
         if (agents_[i].targetsPartner) updateAlien(i, *partner.view, dt, partner.fired, host);
         else updateAlien(i, snap, dt, playerFired, host);
+    }
+    if (state_.expo.active && !scoutStage(state_.operation.stage)) {
+        stepExpo(snap, input, partner, host, float(dt));
+        pumpRadio(host);
+        updateWaypoint(snap);
+        return;
     }
     if (snap.dead) {
         pumpRadio(host);
@@ -3158,6 +3218,8 @@ void MissionController::publish(std::shared_ptr<const MissionSnapshot>& target) 
     *published_ = state_;
     for (size_t i = 0; i < agents_.size(); ++i) {
         const auto& a = agents_[i];
+        published_->lift[i] = !a.dead && a.suspendedUntil > elapsed_ ?
+            std::sin(float((a.suspendedUntil - elapsed_) / 1.25) * pi) : 0.f;
         const float integrity = a.guardCapacity > 0.f ? a.guard / a.guardCapacity : 0.f;
         const float staggerRatio = elapsed_ < a.staggerUntil ? float(std::clamp((a.staggerUntil - elapsed_) / 0.65, 0.0, 1.0)) : 0.f;
         published_->actors[i] = {

@@ -785,6 +785,20 @@ struct Game::Impl {
             if (g.snapshot.campaignSeat == 0) g.refill(*g.guest, newMatch);
 #endif
         }
+        void refillSeat(int seat) override {
+#ifdef FOD_LOCAL_DUEL
+            auto& human = g.localPlayer(seat);
+#else
+            (void)seat;
+            auto& human = g.player;
+#endif
+            for (size_t i = 0; i < human.guns.size(); ++i)
+                human.guns[i].reserve = game_data::weapons[i].reserve;
+        }
+        void openPartition(bool open) override {
+            g.world.openPartition(open);
+            g.navigation.openPartition(open);
+        }
         void useMissionScene(ArenaScene scene) override {
             g.useGeometry(scene);
             g.paneHits.fill(0);
@@ -828,11 +842,6 @@ struct Game::Impl {
 #endif
         second.reset();
         if (!mission) mission = std::make_unique<mission_detail::MissionController>(assets, world, navigation);
-        const bool remote = replayChapter == MissionChapter::Timberline ||
-            (!finale && replayChapter == MissionChapter::BriarHouse && snapshot.mission &&
-                ((mode == mission_detail::MissionStart::NextChapter && snapshot.mission->chapter == MissionChapter::BriarHouse) ||
-                 (mode == mission_detail::MissionStart::Retry && snapshot.mission->chapter == MissionChapter::Timberline)));
-        useGeometry(remote ? ArenaScene::Timberline : ArenaScene::Estate);
         if (progress) mission->restoreBoundary(*progress);
         else if (finale) mission->seedFinaleReplay();
         else if (replayChapter != MissionChapter::BriarHouse) mission->seedChapterReplay(replayChapter, noraAlive);
@@ -942,7 +951,9 @@ struct Game::Impl {
     void weapons(Human& human, Random& rng, const Input& input, double dt, bool deviceOut, Shot* pending = nullptr) {
         auto& s = human.view;
         human.playerFired = false;
-        const bool allowed = !s.dead && !deviceOut;
+        const bool fieldOverride = s.mission && (s.mission->field[campaignSeat(s)].gear.equipped ||
+            s.mission->field[campaignSeat(s)].riding || (input.edge(Right) && s.mission->field[campaignSeat(s)].gear.owned));
+        const bool allowed = !s.dead && !deviceOut && !fieldOverride;
         if (allowed && human.swap == Phase::Away && input.edge(Swap)) {
             human.swap = Phase::Lowering;
             human.switchTimer = 0;
@@ -1358,7 +1369,9 @@ struct Game::Impl {
         auto& s = snapshot;
         const bool wasHandheld = handheld();
         const bool laptopOpen = laptop == Phase::Raising || laptop == Phase::Out;
-        if (input.edge(Streak)) {
+        // On the campaign field, give the visible interaction priority over calling support.
+        const bool usingFieldItem = !wasHandheld && s.mission && s.mission->field[0].use;
+        if (input.edge(Streak) && !usingFieldItem) {
             const auto ready = s.readyStreakDevice();
             if (laptopOpen) {
                 closeLaptop();
@@ -1748,7 +1761,8 @@ struct Game::Impl {
         partnerCameraShared = sharedCamera;
         s.rival = p.player;
         p.rival = s.player;
-        s.rival.visible = p.rival.visible = !sharedCamera;
+        s.rival.visible = !sharedCamera && !s.mission->field[1].riding;
+        p.rival.visible = !sharedCamera && !s.mission->field[0].riding;
         s.rivalHeightScale = p.dead ? 1.f : p.eyeHeight / standEye;
         p.rivalHeightScale = s.dead ? 1.f : s.eyeHeight / standEye;
     }
@@ -1782,12 +1796,16 @@ struct Game::Impl {
         p.killConfirm = std::max(0.f, p.killConfirm - float(wallDelta));
     }
 
-    bool stepCampaignPartner(Input input, double dt) {
+    bool stepCampaignPartner(Input& input, double dt) {
         auto& human = *guest;
         auto& p = human.view;
         releaseFire(human, input);
         moveCampaignPlayer(human, input, dt, false);
         Shot shot{};
+        if (p.mission->expo.active && input.down(Signal)) {
+            input.held &= ~uint32_t(Fire);
+            input.pressed &= ~uint32_t(Fire);
+        }
         weapons(human, localRandom[1], input, dt, false, &shot);
         if (shot.damage > 0.f) resolveCampaignShot(shot, p);
         return human.playerFired;
@@ -1973,7 +1991,7 @@ struct Game::Impl {
     void moveCampaignPlayer(Human& human, Input& input, double dt, bool deviceOut) {
         auto& s = human.view;
         s.damage *= float(std::exp(-1.6 * dt));
-        if (s.dead) return;
+        if (s.dead || s.mission->field[campaignSeat(s)].riding) return;
         if (s.player.health < 100 && s.scaledTime - human.hurtAt > 4.5) {
             s.player.health = std::min(100.f, s.player.health + float(28 * dt));
         }
@@ -2086,6 +2104,7 @@ struct Game::Impl {
                 rejoinPartner(dt);
                 if (s.mission->phase != MissionPhase::Failed) partner.fired = stepCampaignPartner(partnerInput, dt);
                 else input = {};
+                partner.input = partnerInput;
             }
 #endif
             moveCampaignPlayer(player, input, dt, handheld());
@@ -2098,6 +2117,11 @@ struct Game::Impl {
                 combat.pressed &= ~uint32_t(Fire);
             }
             weapons(player, random, combat, dt, handheld());
+            if (handheld()) {
+                constexpr uint32_t fieldButtons = Streak | Fire | Swap | Right;
+                input.held &= ~fieldButtons;
+                input.pressed &= ~fieldButtons;
+            }
             mission->step(s, input, dt, player.playerFired, host, partner);
             campaignDeath(player, random, dt, !partner.view);
             if (!s.dead) player.death = {};
@@ -2296,7 +2320,7 @@ void Game::resumeLocalCampaign(const std::array<Input, 2>& inputs) {
     resume();
     impl_->guest->view.match = Match::Playing;
     impl_->guest->blockFire = true;
-    constexpr uint32_t actions = Fire | Reload | Stance | Swap | Streak | Jump | Signal;
+    constexpr uint32_t actions = Fire | Reload | Stance | Swap | Streak | Jump | Signal | Right;
     for (size_t seat = 0; seat < inputs.size(); ++seat)
         impl_->campaignBlockedActions[seat] = inputs[seat].held & actions;
 }

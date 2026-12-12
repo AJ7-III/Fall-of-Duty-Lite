@@ -54,10 +54,12 @@ class World {
 public:
     explicit World(const ArenaGeometry& geometry) { useGeometry(geometry); }
 
+    void openPartition(bool open) { ignored_ = open ? geometry_->partition : -1; }
     const ArenaGeometry& geometry() const { return *geometry_; }
     void useGeometry(const ArenaGeometry& geometry) {
         if (geometry_ == &geometry) return;
         geometry_ = &geometry;
+        ignored_ = -1;
         hillBounds_ = {{infinity, infinity, infinity}, {-infinity, -infinity, -infinity}};
         boxBounds_.clear();
         walkSolid_.clear();
@@ -97,6 +99,7 @@ public:
     bool canStand(Vec3 pos, float eye) const {
         const float margin = rotationMargin(.38f);
         for (size_t i = 0; i < boxBounds_.size(); ++i) {
+            if (int(i) == ignored_) continue;
             const auto& b = geometry_->obstacles[i];
             if (b.maxY <= pos.y + .05f || b.minY >= pos.y + eye + .15f) continue;
             if (outsideXZ(pos, boxBounds_[i], margin)) continue;
@@ -112,6 +115,7 @@ public:
         const float left = std::min(from.x, to.x) - margin, right = std::max(from.x, to.x) + margin;
         const float front = std::min(from.z, to.z) - margin, back = std::max(from.z, to.z) + margin;
         for (size_t i = 0; i < boxBounds_.size(); ++i) {
+            if (int(i) == ignored_) continue;
             if (!walkSolid_[i]) continue;
             const auto& bounds = boxBounds_[i];
             if (bounds.min.x > right || bounds.max.x < left || bounds.min.z > back || bounds.max.z < front) continue;
@@ -173,6 +177,7 @@ public:
 
 private:
     const ArenaGeometry* geometry_ = nullptr;
+    int ignored_ = -1;
     std::vector<Bounds> boxBounds_;
     std::vector<uint8_t> walkSolid_;
     Bounds hillBounds_{{infinity, infinity, infinity}, {-infinity, -infinity, -infinity}};
@@ -218,6 +223,7 @@ private:
         float best = maxDistance;
         bool hit = false;
         for (size_t i = 0; i < boxBounds_.size(); ++i) {
+            if (int(i) == ignored_) continue;
             const auto& bounds = boxBounds_[i];
             if (bounds.min.x > hi.x || bounds.max.x < lo.x || bounds.min.z > hi.z ||
                 bounds.max.z < lo.z || bounds.min.y > hi.y || bounds.max.y < lo.y) continue;
@@ -242,6 +248,7 @@ private:
         for (int pass = 0; pass < 2; ++pass) {
             bool pushed = false;
             for (size_t i = 0; i < boxBounds_.size(); ++i) {
+                if (int(i) == ignored_) continue;
                 if (outsideXZ(next, boxBounds_[i], margin)) continue;
                 const auto& b = geometry_->obstacles[i];
                 if (pos.y >= b.maxY || pos.y + height <= b.minY) continue;
@@ -275,6 +282,7 @@ private:
         const float terrain = groundHeight(next);
         float floor = terrain, roof = infinity;
         for (size_t i = 0; i < boxBounds_.size(); ++i) {
+            if (int(i) == ignored_) continue;
             if (outsideXZ(next, boxBounds_[i], margin)) continue;
             const auto& b = geometry_->obstacles[i];
             const bool landing = v.y <= 0 && apex >= b.maxY - .05f && next.y <= b.maxY;

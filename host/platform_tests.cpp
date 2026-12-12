@@ -14,6 +14,7 @@
 #include "trace.hpp"
 #include "timberline_data.hpp"
 #include "scout_data.hpp"
+#include "expo_data.hpp"
 
 #include <algorithm>
 #include <array>
@@ -791,6 +792,14 @@ void checkMixer(const Assets& assets) {
     mixer.mix(buffer.data(), buffer.size() / 2);
     check(std::all_of(buffer.begin(), buffer.end(), [](int16_t sample) { return sample == 0; }),
           "A stopped rotor loop should leave both channels silent.");
+    mixer.setTruckSpeed(true, -4.f);
+    mixer.mix(buffer.data(), buffer.size() / 2);
+    check(std::any_of(buffer.begin(), buffer.end(), [](int16_t sample) { return sample != 0; }),
+          "Reverse must keep the truck motor audible.");
+    mixer.setTruckSpeed(false, 0);
+    mixer.mix(buffer.data(), buffer.size() / 2);
+    check(std::all_of(buffer.end() - 512, buffer.end(), [](int16_t sample) { return sample == 0; }),
+          "Leaving the truck or pausing should fade the motor to silence.");
     check(mixer.dropped() == 0, "Short mixer test overflowed the command queue.");
 
     Assets fixture;
@@ -1487,7 +1496,8 @@ void playTimberlineThroughMenu(App& app, const Assets& assets, float& previousTi
                 d.step({});
             }
         } else {
-            sawDeparture |= op.stage == OperationStage::Departure && m.cinematic && m.evacVisible && m.evacPos.y > 10.f;
+            sawDeparture |= op.stage == OperationStage::Departure && m.cinematic && m.evacVisible && m.evacPos.y > 10.f &&
+                            std::string_view(m.radioLine).find("SPACE EXPO") != std::string_view::npos;
             d.step({});
         }
     }
@@ -1501,8 +1511,8 @@ void playTimberlineThroughMenu(App& app, const Assets& assets, float& previousTi
                      p.x, p.y, p.z, nora.x, nora.y, nora.z, done.objective, done.subObjective, done.failReason);
     }
     check(d.s().match == Match::Results && done.phase == MissionPhase::Victory && done.operation.calls == 4 &&
-              std::string_view(done.epilogue).find("NORA AND THE CALIBRATION") == 0,
-          "Four answered calls and the return to Briar House must complete Timberline.");
+              std::string_view(done.epilogue).find("EXPO DISH") != std::string_view::npos,
+          "Four answered calls and the flight to the expo must complete Timberline.");
     check(landed && usedPickupCover && boarded && sawDeparture,
           "Timberline must land, use cover at the north pad, board, and visibly lift off.");
     check(heardHalfway, "The relocation must include Nora's halfway update.");
@@ -1517,60 +1527,50 @@ void playTimberlineThroughMenu(App& app, const Assets& assets, float& previousTi
     const size_t turningFrames = campaignVoiceFrames[size_t(CampaignLine::DeltaMothershipTurning)] +
                                  assets.audio[size_t(Sound::RadioChirp)].samples.size();
     check(turningCueTick && (d.s().tick - turningCueTick) * tickSeconds * audioHz >= turningFrames,
-          "Timberline must let the final radio line finish before showing results.");
+          "Timberline must allow time for the mothership warning before diverting to the expo.");
     check(sawPainting && sawShipMove && sawUnaware && sawSecondDrone,
           "Holding Signal must mark open ground, move the saucer there, and land drops that have not seen the player.");
     previousTime = done.earlierMissionSeconds + done.missionSeconds;
     std::printf("Timberline complete in %.1fs, campaign %.1fs.\n", done.missionSeconds, previousTime);
 }
 
-void playArrayThroughMenu(App& app, const Assets& assets, const game_detail::World& world,
-                          game_detail::Navigation& nav, float& previousTime, bool burnClearing = false,
+void playArrayThroughMenu(App& app, const Assets& assets, float& previousTime, bool burnClearing = false,
                           bool noraAlive = true, bool fromMenu = true) {
     using namespace game_detail;
     using namespace mission_detail::scout;
-    using mission_detail::mapPoint;
+    namespace site = mission_detail::expo;
     check(bool(assets.scoutInterior), "The campaign must build a scout interior.");
     const World shipWorld(*assets.scoutInterior);
     Navigation shipNav(*assets.scoutInterior);
-    CampaignDriver estate{app, world, nav}, ship{app, shipWorld, shipNav};
+    check(bool(assets.expo), "The live Array chapter must have an expo map.");
+    World world(*assets.expo);
+    Navigation nav(*assets.expo);
+    CampaignDriver expo{app, world, nav}, ship{app, shipWorld, shipNav};
     if (fromMenu) advanceCampaign(app, MissionChapter::Array);
-#ifdef FOD_LOCAL_DUEL
-    if (app.state().campaignSeat == 0)
-        check(estate.m().aliensRemaining == 8, "Co-op must double the Array's front garden and garage patrol.");
-#endif
-    check(estate.s().match == Match::Playing && estate.m().chapter == MissionChapter::Array &&
-              estate.m().operation.stage == OperationStage::Garden &&
-              estate.m().earlierMissionSeconds == previousTime,
-          "The Array must open at the wreck and carry forward the campaign time.");
-
-    constexpr Vec3 patio = mapPoint(368, 34), console = mapPoint(612, 74), eastYard = mapPoint(718, -22);
-    constexpr Vec3 patioFire = mapPoint(335, -86);
-    constexpr auto testMark = mapPoint(585, -375, .25f);
-    const auto garage = burnClearing;
-    const Vec3 entrance = garage ? mapPoint(627, 353) : mapPoint(368, 357);
-    constexpr Vec3 wreckExit[]{mapPoint(280, 650), mapPoint(280, 610)};
-    size_t wreckLeg = 0;
-    const int garageNode = nav.nearest(mapPoint(627, 405));
-    std::vector<int> garageRoute;
-    check(nav.path(garageNode, nav.nearest(console), garageRoute) &&
-              world.blocked(atHeight(console, 1.7f), mapPoint(745, -15, 5.4f)) &&
-              !world.blocked(atHeight(eastYard, 1.7f), mapPoint(745, -15, 5.4f)),
-          "The garage must connect to the console and the roof jammer must reward the outside route.");
+    check(expo.s().match == Match::Playing && expo.m().chapter == MissionChapter::Array &&
+              expo.m().scene() == ArenaScene::Expo && expo.m().operation.stage == OperationStage::ExpoPower &&
+              std::string_view(expo.m().objective) == "POWER SUMMIT VALLEY EXPO CENTER" &&
+              expo.m().earlierMissionSeconds == previousTime && planar(expo.s().player.position - site::entryHall) < .1f,
+          "The Array must open in the exhibition hall and preserve campaign time.");
+    check(world.walkBlocked(site::entryHall, site::breaker), "The crystal wall must initially block the direct path.");
+    std::vector<int> route;
+    check(nav.path(nav.nearest(site::entryHall), nav.nearest(site::breaker), route),
+          "Players must be able to walk around the wall without equipment.");
+    for (size_t i = 1; i < route.size(); ++i)
+        check(!world.walkBlocked(nav.node(route[i-1]).position, nav.node(route[i]).position),
+              "The closed wall must block navigation as well as player movement.");
+    bool sawPower = false, sawReplies = false, sawDecode = false;
     bool routed = false, reclaimed = false, piloted = false, landed = false, severed = false;
-    bool retriedAboard = false, retriedGround = false, retriedReturn = false, sawJammer = false, sawLift = false;
-    bool sawRoofJammer = false;
-    Vec3 roofJammerPosition{};
-    int roofHoverTicks = 0;
+    bool retriedAboard = false, retriedGround = false, retriedReturn = false, sawLift = false;
     bool groundWon = false, sawShipSilence = false;
     float groundSeconds = 0.f;
     // In the standalone finale runs, wait at each offset gate before correcting course.
     constexpr int holdTicks = 30 * 60;
     std::array<int, 2> gateTicks{};
-    for (int tick = 0; tick < 10 * 60 * 60 && estate.s().match == Match::Playing; ++tick) {
-        const auto& m = estate.m();
+    for (int tick = 0; tick < 10 * 60 * 60 && expo.s().match == Match::Playing; ++tick) {
+        const auto& m = expo.m();
         const auto stage = m.operation.stage;
-        auto& d = scoutDeck(stage) ? ship : estate;
+        auto& d = scoutDeck(stage) ? ship : expo;
         const auto near = [&](Vec3 target, float range) { return planar(d.s().player.position - target) < range; };
         const auto advance = [&](Vec3 goal) {
             const Vec3 from = d.s().player.position;
@@ -1606,99 +1606,26 @@ void playArrayThroughMenu(App& app, const Assets& assets, const game_detail::Wor
             check(groundWon && !m.flagshipBeam && m.operation.clearingBurned == burnClearing,
                   "The grounded flagship and landing site must persist throughout the scout recovery.");
         }
-        const std::string_view objective(m.objective);
         if (m.cinematic) {
             d.step({});
-        } else if (stage == OperationStage::Garden) {
-            if (d.target(22.f, true) >= 0) d.fight(false);
-            else {
-                if (wreckLeg < std::size(wreckExit) && near(wreckExit[wreckLeg], .55f)) ++wreckLeg;
-                advance(wreckLeg < std::size(wreckExit) ? wreckExit[wreckLeg] : entrance);
+        } else if (stage == OperationStage::ExpoPower || stage == OperationStage::ExpoTest ||
+                   stage == OperationStage::ExpoDecode || stage == OperationStage::ExpoTransmit) {
+            sawPower |= m.expo.powered;
+            sawReplies |= m.expo.replies == 3;
+            sawDecode |= m.expo.decoded == 3;
+            if (d.target(28.f, true) >= 0) d.fight(false);
+            else if (!near(m.operation.kit, 2.1f)) advance(m.operation.kit);
+            else if (stage == OperationStage::ExpoDecode) {
+                if (std::abs(m.expo.scan - .5f) < .16f) signal();
+                else d.step({});
+            } else if (stage == OperationStage::ExpoTransmit) {
+                aimSignal(atHeight(burnClearing ? site::fair : site::ridge, 3), false);
+            } else d.step(Input{0,0,0,0,Signal});
+            if (d.m().operation.stage == OperationStage::ScoutApproach) {
+                groundWon = true;
+                groundSeconds = d.m().missionSeconds;
+                sawShipSilence = !d.m().flagshipBeam;
             }
-        } else if (stage == OperationStage::Hall) {
-            if (!d.fight()) d.walkToward(mapPoint(368, 180));
-        } else if (stage == OperationStage::Door) {
-            sawJammer |= m.operation.jammer >= 0;
-            if (objective == "DESTROY THE ROOF JAMMER") {
-                if (m.operation.jammer >= 0) {
-                    const auto slot = size_t(m.operation.jammer);
-                    const auto& jammer = m.actors[slot];
-                    if (!sawRoofJammer) {
-                        sawRoofJammer = true;
-                        roofJammerPosition = jammer.actor.position;
-                        Vec3 eye{};
-                        bool hasView = false;
-                        for (int i = 0; i < nav.size(); ++i) {
-                            if (!nav.valid(i)) continue;
-                            const Vec3 feet = nav.node(i).position;
-                            const Vec3 at = atHeight(feet, 1.7f);
-                            const float range = length(jammer.actor.position - at);
-                            if (feet.x < eastYard.x || range < 16.f || range > 20.f ||
-                                world.blocked(at, jammer.actor.position)) continue;
-                            eye = at;
-                            hasView = true;
-                            break;
-                        }
-                        check(hasView, "The rooftop jammer must have a clear sight line from outside at medium range.");
-                        auto peek = d.s();
-#ifdef FOD_LOCAL_DUEL
-                        if (d.s().campaignSeat == 0) peek = app.game.localView(1);
-#endif
-                        const Vec3 sight = jammer.actor.position - eye;
-                        peek.camera = {eye, std::atan2(sight.x, sight.z), -std::atan2(sight.y, planar(sight)), 70 * pi / 180};
-                        constexpr int width = 320, height = 180;
-                        Renderer renderer(assets);
-                        std::vector<uint16_t> visible(width * height), background(width * height);
-                        renderer.render(peek, width, height, visible.data(), false);
-                        auto withoutJammer = std::make_shared<MissionSnapshot>(*peek.mission);
-                        withoutJammer->actors[slot].active = false;
-                        peek.mission = withoutJammer;
-                        renderer.render(peek, width, height, background.data(), false);
-                        int changed = 0;
-                        for (int y = height / 2 - 5; y <= height / 2 + 5; ++y)
-                            for (int x = width / 2 - 8; x <= width / 2 + 8; ++x)
-                                changed += visible[y * width + x] != background[y * width + x];
-                        check(changed >= 16, "The rooftop jammer must retain a visible silhouette at low resolution.");
-                    }
-                    check(length(jammer.actor.position - roofJammerPosition) < .025f && jammer.gunCharge == 0.f,
-                          "The rooftop jammer must hold its position while jamming.");
-                    ++roofHoverTicks;
-                }
-                if (d.target(60.f, true) >= 0) d.fight(false);
-                else advance(eastYard);
-            } else if (objective == "CALIBRATE THE ROOF DISH" || objective == "LATCH THE DISH LINK") {
-                if (near(console, 2.35f)) aimSignal(testMark, false);
-                else advance(console);
-            } else if (objective == "TAKE THE REAR PATIO") {
-                if (d.target(40.f, true) >= 0) d.fight(false);
-                else advance(patio);
-            } else if (objective == "TAKE THE FLEET'S LANDING CODE" || objective == "SET THE WEST REPEATER") {
-                if (d.target(40.f, true) >= 0) d.fight(false);
-                else if (near(m.operation.kit, 2.5f)) signal();
-                else advance(m.operation.kit);
-            } else if (objective == "BREAK THE COUNTERATTACK") {
-                if (d.target(40.f, true) >= 0) d.fight(false);
-                else if (near(console, 5.f) && d.target(60.f, false) >= 0)
-                    advance(d.m().actors[size_t(d.target(60.f, false))].actor.position);
-                else advance(console);
-            } else {
-                d.step({});
-            }
-        } else if (stage == OperationStage::Steer) {
-            if (!near(patioFire, 1.3f)) {
-                advance(patioFire);
-            } else if (d.target(47.f, true) >= 0) {
-                d.fight(false);
-            } else if (burnClearing && !m.operation.clearingBurned) {
-                aimSignal(mapPoint(210, -220), false);
-            } else {
-                aimSignal(m.waypoint, false);
-            }
-        } else if (stage == OperationStage::Commit) {
-            groundWon = true;
-            groundSeconds = m.missionSeconds;
-            sawShipSilence |= !m.flagshipBeam;
-            d.step({});
         } else if (stage == OperationStage::ScoutApproach) {
             if (burnClearing && !retriedGround) {
                 app.game.startMission(52, defaultDifficulty, true);
@@ -1711,7 +1638,7 @@ void playArrayThroughMenu(App& app, const Assets& assets, const game_detail::Wor
             sawLift |= m.scout.retrievalCrew && m.scout.cargoVisible;
             if (m.signalReady) signal();
             else if (d.target(35.f, true) >= 0) d.fight(false);
-            else advance(m.hasWaypoint ? m.waypoint : patio);
+            else advance(m.hasWaypoint ? m.waypoint : site::overlook);
         } else if (stage == OperationStage::ScoutCargo) {
             routed |= m.scout.chuteActive;
             if (!routed) {
@@ -1803,22 +1730,21 @@ void playArrayThroughMenu(App& app, const Assets& assets, const game_detail::Wor
             d.step({});
         }
     }
-    const auto& done = estate.m();
+    const auto& done = expo.m();
     check(fromMenu || (gateTicks[0] == holdTicks && gateTicks[1] == holdTicks),
           "The scout must recover at both offset gates after flying hands-off.");
     if (done.phase != MissionPhase::Victory) {
-        const auto p = estate.s().player.position;
+        const auto p = expo.s().player.position;
         std::fprintf(stderr, "Scout stopped in stage %d at (%.1f, %.1f, %.1f): %s / %s. %s\n",
                      int(done.operation.stage), p.x, p.y, p.z, done.objective, done.subObjective, done.failReason);
     }
-    check(estate.s().match == Match::Results && done.phase == MissionPhase::Victory &&
+    check(expo.s().match == Match::Results && done.phase == MissionPhase::Victory &&
               done.operation.clearingBurned == burnClearing,
           "The scout must land at the site that survived the ground fight.");
-    check(sawJammer && sawShipSilence && sawLift && routed && reclaimed && severed && piloted && landed,
-          "The full mission must include the jammer, ground win, retrieval, cargo routing, auto-return, flight and recovery.");
-    check(sawRoofJammer && roofHoverTicks >= 12, "The roof jammer must offer a steady shot window before the landing-code objective.");
+    check(sawPower && sawReplies && sawDecode && sawShipSilence && sawLift && routed && reclaimed && severed && piloted && landed,
+          "The full mission must include the expo, signal match, ground win, retrieval, cargo routing, auto-return, flight and recovery.");
     check(done.actors[1].active == noraAlive &&
-              std::string_view(done.epilogue).find(burnClearing ? "SOUTH ROAD" : "NORTH CLEARING") != std::string_view::npos,
+              std::string_view(done.epilogue).find(burnClearing ? "FAIRGROUND" : "SUMMIT VALLEY EXPO CENTER") != std::string_view::npos,
           "The recovery must reflect both Nora's fate and the landing site.");
     previousTime = done.earlierMissionSeconds + done.missionSeconds;
     std::printf("The Array complete in %.1fs, ground victory %.1fs, campaign %.1fs.\n",
@@ -2174,7 +2100,7 @@ void playBriarHouse(const Assets& assets, const game_detail::World& world, game_
               app.settings().storedProgress.next == MissionChapter::Timberline && app.settings().progress.next == MissionChapter::Array,
               "A failed overwrite must keep the previous chapter on disk and unlock the next chapter in this session.");
         app.setProgressWriter([](const CampaignProgress&) { return true; });
-        playArrayThroughMenu(app, assets, world, nav, previousTime);
+        playArrayThroughMenu(app, assets, previousTime);
         app.recordCampaignResult();
         check(!app.settings().progress.available() && !app.settings().storedProgress.available() && !app.settings().chapterSaved,
               "A completed campaign must clear its Continue entry and the chapter save notification.");
@@ -2203,6 +2129,7 @@ void checkSavedCampaignBranches(const Assets& assets) {
             touchAction(app, MenuAction::Continue);
             const auto& s = app.state();
             check(s.match == Match::Playing && s.mission->chapter == chapter &&
+                  s.mission->scene() == (chapter == MissionChapter::Array ? ArenaScene::Expo : ArenaScene::Timberline) &&
                   s.mission->earlierMissionSeconds == save.seconds && s.difficulty == 8 &&
                   s.mission->civiliansBoarded == 1 && s.mission->civiliansSaved == save.saved &&
                   s.mission->actors[1].active == nora, "Both chapter saves must restore the recorded family outcome.");
@@ -2535,7 +2462,7 @@ void checkBriarHouseMission(Assets& assets) {
     for (const auto [noraAlive, burned] : {std::pair{false, true}, {false, false}, {true, true}}) {
         scoutWithoutNora.game.startChapterReplay(52, defaultDifficulty, MissionChapter::Array, noraAlive);
         float earlier = 0;
-        playArrayThroughMenu(scoutWithoutNora, assets, world, nav, earlier, burned, noraAlive, false);
+        playArrayThroughMenu(scoutWithoutNora, assets, earlier, burned, noraAlive, false);
     }
 }
 
@@ -3201,6 +3128,14 @@ void checkMissionRules(const Assets& assets) {
     using mission_detail::MissionStart;
     struct QuietHost final : mission_detail::MissionHost {
         int shocks = 0, playerHits = 0;
+        std::array<int,2> refills{};
+        World* geometry = nullptr;
+        Navigation* paths = nullptr;
+        void refillSeat(int seat) override { ++refills[seat]; }
+        void openPartition(bool open) override {
+            if (geometry) geometry->openPartition(open);
+            if (paths) paths->openPartition(open);
+        }
         void playSound(Sound sound, float, bool, Vec3) override { shocks += sound == Sound::PlasmaShock; }
         void setCampaignVoice(CampaignVoiceCue) override {}
         void damagePlayer(float, Vec3, bool) override { ++playerHits; }
@@ -3210,6 +3145,151 @@ void checkMissionRules(const Assets& assets) {
         void equipSniper() override {}
         void transferPlayer(Vec3, float) override {}
     } host;
+    {
+        namespace site = mission_detail::expo;
+        namespace rules = mission_rules;
+        static_assert(int(OperationStage::ScoutApproach) == 14 && int(OperationStage::ScoutRecovery) == 22);
+        static_assert(scoutStage(OperationStage::ScoutRecovery) && !scoutStage(OperationStage::ExpoPower));
+        static_assert(std::size(site::fairApproach) == std::size(site::fieldApproach));
+        CampaignProgress old;
+        old.next = MissionChapter::Array;
+        old.saved = old.boarded = 1;
+        check(old.available(), "A v1 save with an unnamed survivor must remain playable.");
+        old.reserved = 1;
+        check(!old.available(), "Reserved v1 bits must still be validated.");
+        old.version = 2;
+        old.reserved = 1 | waltAboard;
+        check(old.available(), "A v2 solo save must carry one named survivor and alien gear.");
+        old.reserved |= benAboard;
+        check(!old.available(), "A save cannot name two passengers when only one boarded.");
+        check(bool(assets.expo), "Expo geometry must be resident for the campaign.");
+        World hallWorld(*assets.expo);
+        Navigation paths(*assets.expo);
+        QuietHost expoHost;
+        expoHost.geometry = &hallWorld;
+        expoHost.paths = &paths;
+        mission_detail::MissionController game(assets, hallWorld, paths);
+        Snapshot p{}, q{};
+        p.match = q.match = Match::Playing;
+#ifdef FOD_LOCAL_DUEL
+        p.campaignSeat = 0;
+        q.campaignSeat = 1;
+#endif
+        Vec3 start{};
+        float yaw = 0;
+        game.seedChapterReplay(MissionChapter::Array);
+        game.start(93, 3, MissionStart::NextChapter, p, start, yaw, expoHost);
+        rules::place(p, start);
+        rules::place(q, start);
+        rules::View view;
+        const Input use{0,0,0,0,Streak,Streak};
+        auto tick = [&](Input a = {}, Input b = {}) {
+            game.step(p, a, tickSeconds, false, expoHost, {&q, false, false, b});
+            game.publish(view);
+        };
+        q.clip = q.reserve = 0;
+        tick();
+        check(expoHost.refills[0] == 0 && expoHost.refills[1] == 1, "Player 2 can resupply independently.");
+        p.clip = p.reserve = 0;
+        tick();
+        check(expoHost.refills[0] == 1 && expoHost.refills[1] == 1, "Delta cooldowns are per player.");
+        p.clip = q.clip = 30;
+        check(view->caseCount == 2, "The hall and field must both have supplies.");
+        for (int i = 0; i < view->caseCount; ++i)
+            check(!hallWorld.walkBlocked(view->cases[i], view->cases[i], .6f), "Supply cases must be accessible.");
+        rules::place(p, site::hallCase);
+        rules::place(q, site::hallCase);
+        tick(use, use);
+        tick(use, use);
+        check(expoHost.refills[0] == 2 && expoHost.refills[1] == 2,
+              "Both players can use the same case once during its cooldown.");
+        rules::place(p, site::fieldCase);
+        tick(use);
+        check(expoHost.refills[0] == 3 && expoHost.refills[1] == 2,
+              "Using the hall case must leave the field case available.");
+        rules::place(p, view->salvage[0].position);
+        rules::place(q, p.player.position);
+        tick(use, use);
+        check(view->field[0].gear.equipped && view->field[1].gear.equipped && view->salvage[0].claims == 3,
+              "One shared pickup must support simultaneous claims.");
+        rules::place(q, site::costumes);
+        tick({}, use);
+        check(view->expo.costumeTime > 0 && !view->field[1].use &&
+              std::string_view(view->radioLine).find("BLEND RIGHT IN") != std::string_view::npos,
+              "Either seat can try the convention costumes.");
+        bool detected = false, protest = false, joke = false;
+        for (int n = 0; n < 15*60; ++n) {
+            tick();
+            const std::string_view speaker(view->radioSpeaker), line(view->radioLine);
+            if (view->radioTimer <= 0) continue;
+            detected |= speaker == "ALIEN SCANNER" && line == "THREE HUMANS DETECTED.";
+            protest |= detected && speaker == "DELTA-1" && line == "HOW THE HELL DID THEY KNOW?";
+            joke |= protest && speaker == "DUSTOFF-1" && line.find("CONVENTION BADGES") != std::string_view::npos;
+        }
+        check(joke && view->expo.costumeTime == 0 && !view->expo.powered,
+              "The badge punchline must follow the scan and finish without advancing the mission.");
+        tick({}, use);
+        check(view->expo.costumeTime == 0, "The costume rack should only trigger once.");
+        const Input toggle{0,0,0,0,Right,Right};
+        tick(toggle);
+        check(!view->field[0].gear.equipped && view->field[1].gear.equipped,
+              "Stowing the pulse should affect only the requesting seat.");
+        tick(toggle);
+        tick(Input{0,0,0,0,Fire,Fire});
+        check(view->field[0].gear.charge == FieldGear::capacity - 1 &&
+              view->field[1].gear.charge == FieldGear::capacity, "Pulse charge is personal.");
+        rules::place(p, site::wall - Vec3{0,0,1});
+        tick(use);
+        check(view->expo.open && !hallWorld.walkBlocked(site::entryHall, site::breaker) &&
+              !hallWorld.blocked(atHeight(site::entryHall,1), atHeight(site::breaker,1)),
+              "Breaking the wall must open motion and visibility together.");
+        rules::place(q, site::garage);
+        tick({},use);
+        check(view->expo.driver == 1, "Player 2 may drive.");
+        check(view->field[1].hasRoute && planar(view->field[1].waypoint - site::bay) < .1f &&
+              planar(view->waypoint - site::breaker) < .1f, "Driver and walker must get different destinations.");
+        rules::place(p, site::garage);
+        tick(use);
+        check(view->expo.passenger == 0, "Player 1 may join as passenger.");
+        for (int n=0; n<300 && view->expo.truck.z < site::bay.z-4; ++n) tick({}, Input{0,1});
+        for (int n=0; n<65; ++n) tick();
+        tick(Input{0,0,0,0,Signal,Signal});
+        check(view->expo.connected && view->expo.powered && view->operation.stage == OperationStage::ExpoTest,
+              "The passenger can connect the generator after parking.");
+        tick(use, use);
+        check(!view->field[0].riding && !view->field[1].riding &&
+              planar(p.player.position - q.player.position) >= 1.2f,
+              "Simultaneous exits must give each player a clear spot.");
+        tick(use, use);
+        check(view->field[0].riding && view->field[1].riding, "Both players can reboard before retry.");
+        game.start(93, 3, MissionStart::Retry, p, start, yaw, expoHost);
+        game.publish(view);
+        check(view->expo.driver < 0 && view->expo.passenger < 0 && view->expo.open &&
+              view->expo.powered && view->field[1].gear.owned, "Retry restores progress and exits both seats safely.");
+        rules::place(p, {30, 0, -25});
+        p.clip = p.reserve = 0;
+        const int before = expoHost.refills[0];
+        for (int n = 0; n < 7 * 60 + 3; ++n) tick();
+        check(expoHost.refills[0] == before + 1 && expoHost.refills[1] == 2,
+              "An isolated player who runs dry gets a personal emergency reserve.");
+        p.clip = 30;
+        const Input hold{0,0,0,0,Signal};
+        const Input tap{0,0,0,0,Signal,Signal};
+        rules::place(q, site::booth);
+        for (int n = 0; n < 160 && view->operation.stage == OperationStage::ExpoTest; ++n) tick({}, hold);
+        rules::place(q, site::exhibit);
+        for (int n = 0; n < 300 && view->operation.stage == OperationStage::ExpoDecode; ++n)
+            tick({}, std::abs(view->expo.scan - .5f) < .16f ? tap : Input{});
+        check(view->operation.stage == OperationStage::ExpoTransmit, "Player 2 can test and decode the signal.");
+        rules::place(p, site::observatory);
+        rules::place(q, site::observatory);
+        q.playerYaw = std::atan2(site::ridge.x - site::observatory.x, site::ridge.z - site::observatory.z);
+        for (int n = 0; n < 30; ++n) tick({}, hold);
+        const float lock = view->operation.lock;
+        tick(hold, hold);
+        check(lock > 0 && view->operation.lock > lock && view->field[0].hintOnly && view->field[1].hold > 0,
+              "Player 1 cannot steal a transmission in progress from Player 2.");
+    }
     const World world(assets);
     Navigation nav(assets);
     const auto point = [](float x, float y) { return Vec3{(x - 316) * .05f, 0.f, (212.5f - y) * .05f}; };

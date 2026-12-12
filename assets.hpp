@@ -125,6 +125,7 @@ struct NavNode {
     Vec3 position;
     uint32_t first, count;
     bool cover, walkable;
+    uint8_t partitionEdges = 0; // Up to eight connections per node, one bit per gated edge.
 };
 
 struct NavEdge {
@@ -150,7 +151,7 @@ struct WeaponPose {
 
 enum class Arena { ShipBox, BriarHouse };
 enum class BriarHouseMode : uint8_t { Standard, Invasion };
-enum class ArenaScene : uint8_t { Estate, Timberline, Scout };
+enum class ArenaScene : uint8_t { Estate, Timberline, Scout, Expo };
 
 struct ArenaExtent {
     float x = 15.6f, z = 15.6f;
@@ -242,6 +243,7 @@ struct CampaignCharacter {
 #endif
 
 struct ArenaGeometry {
+    int partition = -1; // Optional movable barrier, excluded from static navigation.
     Mesh world;
     std::vector<FireSource> fires;
     std::vector<Vec3> roadFlares;
@@ -256,7 +258,11 @@ struct ArenaGeometry {
     std::vector<std::array<Vec3, 3>> hillside;
     std::vector<Obstacle> obstacles;
     std::vector<NavNode> navNodes;
-    std::vector<NavEdge> navEdges;
+    std::vector<NavEdge> navEdges; // Authored costs in the shipped arena pack.
+    std::vector<int8_t> gridLinks; // Relative indices in column-major order. Costs follow from positions.
+    int navDestination(int from, uint32_t edge) const {
+        return gridLinks.empty() ? int(navEdges[edge].to) : from + gridLinks[edge];
+    }
     std::vector<BakedLight> lamps;
     std::vector<uint8_t> glassHits;
     ArenaExtent extent;
@@ -341,6 +347,8 @@ struct Assets : ArenaGeometry {
     bool desktopScenery = false;
 #endif
     ArenaBaseline briarBaseline;
+    std::shared_ptr<const ArenaGeometry> expo;
+    Mesh costume, generatorTruck, truckWheel, expoDish, crystalWall, supplyCase, scoreSegment, fieldLamp;
     std::shared_ptr<const ArenaGeometry> timberline;
     std::shared_ptr<const ArenaGeometry> scoutInterior;
 
@@ -349,6 +357,7 @@ struct Assets : ArenaGeometry {
 #endif
 
     const ArenaGeometry& geometry(ArenaScene scene) const {
+        if (scene == ArenaScene::Expo && expo) return *expo;
         if (scene == ArenaScene::Timberline && timberline) return *timberline;
         if (scene == ArenaScene::Scout && scoutInterior) return *scoutInterior;
         return *this;

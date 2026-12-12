@@ -26,13 +26,13 @@
 
 Choose **Campaign → Solo Campaign** to play alone. On desktop, **Campaign → 2 Player Co-op** and **Local 2 Player → Campaign Co-op** open the same setup. Both gamepads join before the mission starts.
 
-Completing Briar House or Timberline saves the next mission, the family’s outcome, difficulty, party type, and elapsed campaign time. Choose the flight on the debrief to keep playing, or quit and choose **Campaign → Continue** on your next launch. A two-player save reads **Continue Co-op** and reopens the join screen. Each device has one campaign slot. Finishing a chapter in a new run replaces the previous save. Field checkpoints support retries during the current session. The pause screen shows where Continue will take you after relaunch, and the debrief confirms a successful chapter save.
+Completing Briar House or Timberline saves the next mission, the family’s outcome, recovered alien gear, difficulty, party type, and elapsed campaign time. Choose the flight on the debrief to keep playing, or quit and choose **Campaign → Continue** on your next launch. A two-player save reads **Continue Co-op** and reopens the join screen. Each device has one campaign slot. Finishing a chapter in a new run replaces the previous save. Field checkpoints support retries during the current session. The pause screen shows where Continue will take you after relaunch, and the debrief confirms a successful chapter save.
 
-In desktop co-op, two gamepads control two operatives in the same campaign. Alien patrols and reinforcements double, with room for up to eight active aliens. Player 1 handles scripted interactions and pilots the scout. Player 2 can fight independently and hold **L1 / LB** during the scout flight to reduce crosswind. A downed player rejoins near their partner after five seconds if the partner stays alive. If both go down, use the shared checkpoint retry on the results screen.
+In desktop co-op, two gamepads control two operatives in the same campaign. Alien patrols and reinforcements double, with room for up to eight active aliens. Either player can use supplies, take alien gear, drive and complete the expo objectives. Player 1 leads the earlier story interactions and pilots the scout. Player 2 can fight independently and hold **L1 / LB** during the scout flight to reduce crosswind. A downed player rejoins near their partner after five seconds if the partner stays alive. If both go down, use the shared checkpoint retry on the results screen.
 
 > **The premise:** The alien fleet came down on Briar House because Dr. Nora Marsh's rooftop radio array was transmitting. *Warhorse 2-1* was shot down on final approach to extract her family. The campaign follows what she — and Delta Squad — do with that signal.
 
-| Mission 1 — Briar House breakout | Mission 3 — The Array finale |
+| Mission 1 — Briar House breakout | Mission 3 — Earlier flight preview |
 | --- | --- |
 | ![Breaking out of Briar House's Grand Hall past alien troopers](docs/images/briar-breakout.png) | ![Piloting the captured scout through a sunset approach beacon above the grounded flagship](docs/images/briar-finale.png) |
 
@@ -47,13 +47,17 @@ In desktop co-op, two gamepads control two operatives in the same campaign. Alie
 
 2. **Timberline** — Take Dustoff from Briar House to a remote logging basin. Clear the patrol at the timber shed and hold **Signal** to lure the scout saucer onto two landing spots. Move Nora’s emitter to the quarry for the last two readings and stop the jammer from pulling a drop onto the kit. When the cruiser sends reinforcements, fall back through the hills with the thermal M40A3. Delta-1 spots contacts through the mist. Use the ridge cover to take a shot and move before the next drop cuts you off. At the north saddle, crouch behind the low wall while Dustoff lands. **Signal** at the cabin door to board under pursuit.
 
-3. **The Array** — Retake Briar House through the front portico or east garage. Calibrate the roof dish and take out the jammer from outside. Steal the fleet's landing code at the east bend, set the west repeater, and fight back to the house. Steer the flagship around the North Clearing and put the fleet down beyond the ridge. At the overlook, use Timberline's emitter to ride the last scout's retrieval beam aboard. Reroute cargo to draw out the crew, pair with the transponder, and cut the automatic return link. Claim the helm and follow Dustoff's approach beacons to whichever landing site survived.
+3. **The Array** — Start in Hall A at the evacuated **Summit Valley Expo Center**. With Briar House cut off, the squad turns to the larger dish Nora brought to the Space Expo. It can broadcast Timberline’s signal to the entire fleet. Take a side exit to the breaker, open the crystal wall with recovered alien gear, or drive the generator truck to the marked bay. Test the array at the broadcast booth and watch the scoreboard count the replies. Match three pulses on the science exhibit, then aim the dish at the ridge. A bad transmission costs you the stadium landing site. Board the last scout behind the scoreboard, reroute the cargo, disable auto-return and follow Dustoff’s beacons to the stadium or the fairground.
 
 ### Campaign mechanics & voices
 
-- **One control for everything:** **Signal** (`F`, `L1`, or `LB`) calls people across cover, paints drop zones, and steers the mothership's beam. You cannot fire while holding it; the prompt beneath the reticle shows what it will do.
-- **Branching outcomes:** If Nora is lost in Briar House, Delta-1 works from her notes through Timberline and The Array — without her jammer warnings — and the closing lines and epilogues reflect who made it out and whether the clearing survived.
-- **Campaign voices and subtitles:** The 104 recorded lines across Delta-1, Nora Marsh, Dustoff-1, Walt Marsh, and Ben Marsh are encoded in `assets/campaign-voices.fodv`. New Mission 3 exchanges appear as subtitles. Keep `campaign-voices.fodv` beside `fall-of-duty.fodp`. Subtitles remain active if the voice bank is missing or **Voices** is off.
+- **Signal** advances the story. Watch for the tap or hold prompt. The HUD explains the current goal, and the pause screen repeats it.
+- **Field supplies** replenish each player’s reserves separately. Look for the cross on the radar when low, get close to Delta-1 or use a supply case. An empty weapon gets emergency reserves after seven seconds.
+- **Gravity Pulse** comes from alien drops or a fixed pickup such as the one in the center aisle of Hall A. Both players can claim the same drop. The pulse briefly suspends aliens, and more drops restore its charge. Use Swap to return to the previous equipment.
+- **Generator truck** seats two. Steer with the movement controls. Stop in the marked bay and press Signal to connect the generator. Stop before getting out. Reload resets the truck to its starting point.
+- **Alien disguises** are available at the costume stand to the right as you enter Hall A. Either player can try them on. The detour is optional.
+- **Branching outcomes** depend on who made it out of Briar House and where the scout can land. If Nora was lost, Delta-1 works from her notes.
+- **Campaign voices and subtitles:** The 104 recorded lines across Delta-1, Nora Marsh, Dustoff-1, Walt Marsh, and Ben Marsh are encoded in `assets/campaign-voices.fodv`. Keep `campaign-voices.fodv` beside `fall-of-duty.fodp`. Subtitles remain active if the voice bank is missing or **Voices** is off. New expo dialogue, including the costume scene, uses captions and sound cues until recordings are available.
 - **Tactical combat:** Enforcers lower their frontal guard before firing. Hit the exposed chest to interrupt a charging cannon. Scout drones sweep with scanners, and jammer drones hover while disrupting the emitter or dish. Blue plasma travels visibly downrange and briefly slows anyone it hits.
 - **Checkpoints & Rank S:** Field checkpoints restore civilian outcomes, kills, and time when you retry during a mission. Rank S on Briar House requires all three civilians saved, zero checkpoint reloads, and a clear time under 5:00.
 
@@ -111,7 +115,7 @@ build/host/fod_host
 build/host/fod_host                         # Ship Box bot duel (default)
 build/host/fod_host --mission briar-house   # Operation Briar campaign
 build/host/fod_host --local-campaign       # 2-player Operation Briar split-screen
-build/host/fod_host --mission array         # Start Mission 3 at the Warhorse wreck
+build/host/fod_host --mission array         # Start Mission 3 at Summit Valley Expo Center
 build/host/fod_host --map briar-house       # Briar House mansion bot duel
 build/host/fod_host --local-duel            # 2-player split-screen (two SDL gamepads)
 ```
@@ -142,6 +146,8 @@ Nintendo-layout controllers (including 8BitDo Pro 2 in Switch mode) default to 8
 | Reload | `R` | `Square` / `X` | `Y` |
 | Swap weapon *(campaign: tap = previous, hold = third)* | `X` | `Triangle` / `Y` | `X` |
 | Signal *(campaign)* | `F` | `L1` / `LB` | `L` |
+| Interact, collect, enter or exit truck *(campaign)* | `4` or Up arrow | D-pad Up | D-pad Up |
+| Equip or stow Gravity Pulse *(campaign)* | `G` or Right arrow | D-pad Right | D-pad Right |
 | Deploy killstreak / close laptop | `Up` arrow or `4` | D-pad Up | D-pad Up |
 | Confirm / start | `Enter` or click | `Cross` / `A` | `B` |
 | Navigate menus | Arrow keys | D-pad | D-pad |
@@ -175,6 +181,8 @@ Follow [INSTALL.md](INSTALL.md) to verify `SHA256SUMS`, copy `sd/` to the root o
 ---
 
 ## Verification and testing
+
+The table below records results from before the Summit Valley Expo Center changes. The new campaign still needs gameplay, replay, memory, performance and board verification. The published downloads and screenshots also predate the expo.
 
 | Area | Status | Summary |
 | --- | --- | --- |

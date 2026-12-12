@@ -17,6 +17,8 @@ struct MissionHost {
     virtual void hitWorld(const game_detail::ShotHit& hit, Vec3 point) = 0;
     virtual void updateActorFrame(Actor& actor) = 0;
     virtual void refillPlayer(bool newMatch) = 0;
+    virtual void refillSeat(int) { refillPlayer(false); }
+    virtual void openPartition(bool) {}
     virtual void equipSniper() = 0;
     virtual void useMissionScene(ArenaScene) {}
     virtual void transferPlayer(Vec3 position, float yaw) = 0;
@@ -33,6 +35,7 @@ struct MissionPartner {
     Snapshot* view = nullptr;
     bool fired = false;
     bool stabilizing = false;
+    Input input{};
 };
 
 // Route from the live player's position, which can be flush against cover.
@@ -135,6 +138,7 @@ private:
         bool rallying = false;    // Ben runs to the player before heading for the clearing
         bool running = false;     // A survivor crossing the clearing to Dustoff
         int8_t squad = -1;        // Drops that landed together alert together
+        double suspendedUntil = 0;
         double cargoDiversionUntil = 0;
         double holdUntil = 0;     // Walt waits for a scanner to turn away
         double huntAt = 0;        // An unaware drop goes looking for the transmitter after this
@@ -189,6 +193,8 @@ private:
         bool clearingBurned = false;
         bool scoutPort = false;
         bool arrayRepeater = false;
+        ExpoView expo{};
+        std::array<FieldGear, 2> gear{};
     };
 
     // Timberline and The Array. The view in state_.operation carries what the HUD and renderer need.
@@ -308,6 +314,7 @@ private:
     int nextSector() const;
     void updateRescue(Snapshot& snap, MissionHost& host);
     void checkPhaseTransitions(Snapshot& snap, double dt, MissionHost& host);
+    Vec3 routeTo(Vec3 from, Vec3 goal);
     void updateWaypoint(const Snapshot& snap);
     // Mission 1: the dish pulse on North Avenue and Dustoff in the clearing.
     void updateDishPulse(double dt, MissionHost& host);
@@ -323,6 +330,13 @@ private:
     void beginScoutFlightLeg();
     void enterScoutStage(OperationStage stage, MissionHost& host);
     void stepScout(Snapshot& snap, const Input& input, double dt, MissionHost& host, bool stabilizing);
+    void enterField();
+    void updateField(Snapshot& snap, const Input& input, MissionPartner partner, MissionHost& host, float dt);
+    void updateGuidance(Vec3 position, const Snapshot* partner);
+    void startExpo(Snapshot& snap, Vec3& position, float& yaw, MissionHost& host, bool retry);
+    void caption(const char* who, const char* what, MissionHost& host, float seconds = 3.8f);
+    void expoStage(OperationStage stage, MissionHost& host);
+    void stepExpo(Snapshot& snap, const Input& input, MissionPartner partner, MissionHost& host, float dt);
     void stepSimulation(Snapshot& snap, const Input& input, double dt, bool playerFired,
                         MissionHost& host, MissionPartner partner);
 #ifndef ESP_PLATFORM
@@ -421,7 +435,16 @@ private:
     bool guardHintShown_ = false;
     bool interruptPraised_ = false;
     bool mistRemarked_ = false;
-    double resupplyReadyAt_ = 0;
+    std::array<double, 2> resupplyReadyAt_{}, pulseReadyAt_{}, drySince_{};
+    std::array<std::array<double, MissionSnapshot::maxCases>, 2> caseReadyAt_{};
+    std::array<float, 2> actionTime_{};
+    uint8_t familyFlags_ = 0;
+    double routePartnerAt_ = 0, hintAt_ = 0;
+    Vec3 guidedGoal_{}, partnerWaypoint_{}, partnerGoal_{}, partnerFrom_{};
+    float guidedDistance_ = 0;
+    MissionPhase guidedPhase_ = MissionPhase::Intro;
+    OperationStage guidedStage_ = OperationStage::Travel;
+    int fieldScene_ = -1;
     double roarReadyAt_ = 0; // Roars are spaced so a pack never drowns out everything else
     bool plannedThisTick_ = false; // Spread position searches across ticks
     bool exfil_ = false;

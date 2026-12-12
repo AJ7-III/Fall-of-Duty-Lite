@@ -31,6 +31,7 @@ uint32_t key(SDL_Scancode k) {
     case SDL_SCANCODE_X: return Swap;
     case SDL_SCANCODE_F: return Signal;
     case SDL_SCANCODE_4: return Streak;
+    case SDL_SCANCODE_G: return Right;
     case SDL_SCANCODE_SPACE: return Aim;
     case SDL_SCANCODE_UP: return Up | Streak;
     case SDL_SCANCODE_DOWN: return Down;

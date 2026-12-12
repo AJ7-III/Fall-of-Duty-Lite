@@ -162,7 +162,10 @@ void MissionController::startOperation(Snapshot& snap, Vec3& position, float& ya
     }
     if (timberlineRetreat(state_)) {
         operation_.pursuitTrail = position;
-        if (stage == OperationStage::Pickup) host.equipSniper();
+        if (stage == OperationStage::Pickup) {
+            for (auto& f : state_.field) f.gear.equipped = false;
+            host.equipSniper();
+        }
     }
     saveOperationCheckpoint(position);
     if (stage == OperationStage::Arrival) checkpoint_.operationStage = OperationStage::Travel;
@@ -283,6 +286,7 @@ void MissionController::enterStage(OperationStage stage, MissionHost& host) {
         operationHasGoal_ = true;
         operation_.nextDropAt = elapsed_;
         setObjective("FALL BACK INTO THE HILLS", "TAKE A SHOT FROM COVER / KEEP MOVING NORTH");
+        for (auto& f : state_.field) f.gear.equipped = false;
         host.equipSniper();
         if (op.retreatLeg == 0) {
             dismissRadio(host);
@@ -303,7 +307,11 @@ void MissionController::enterStage(OperationStage stage, MissionHost& host) {
         state_.letterbox = .82f;
         state_.plasma.fill({});
         state_.plasmaShock = 0;
-        setObjective("DUSTOFF IS UP", "RETURNING TO BRIAR HOUSE");
+        setObjective("DUSTOFF IS UP", "FLY TO SUMMIT VALLEY EXPO CENTER");
+        caption(noraHere ? "NORA MARSH" : "DELTA-1",
+                noraHere ? "THEY'VE CUT US OFF FROM BRIAR HOUSE. MY BIGGER DISH IS AT THE SPACE EXPO."
+                         : "BRIAR HOUSE IS CUT OFF. NORA'S NOTES SHOW A BIGGER DISH AT THE SPACE EXPO.",
+                host, 4.6f);
         break;
     case OperationStage::Garden:
         for (const auto& p : gardenSquad) {
@@ -1491,8 +1499,8 @@ void MissionController::updateReunite(Snapshot& snap, double, MissionHost& host)
 void MissionController::writeOperationEpilogue() {
     const char* line = state_.phase == MissionPhase::Failed ? "DELTA-1 CAN PULL YOU BACK TO THE LAST CHECKPOINT."
         : state_.chapter == MissionChapter::Timberline
-            ? (noraAlive_ ? "NORA AND THE CALIBRATION ARE ABOARD DUSTOFF. NEXT STOP, BRIAR HOUSE."
-                          : "DELTA HAS THE CALIBRATION. DUSTOFF IS HEADED BACK TO BRIAR HOUSE.")
+            ? (noraAlive_ ? "NORA HAS THE CODE. THE EXPO DISH CAN REACH THE ENTIRE FLEET."
+                          : "NORA'S NOTES POINT TO THE DISH AT SUMMIT VALLEY EXPO CENTER.")
         : state_.operation.clearingBurned ? "THE FLEET SET DOWN BEYOND THE RIDGE. DUSTOFF PULLED US OFF THE ROAD."
                                           : "THE FLEET SET DOWN BEYOND THE RIDGE. DUSTOFF BROUGHT US HOME.";
     std::snprintf(state_.epilogue, sizeof(state_.epilogue), "%s", line);

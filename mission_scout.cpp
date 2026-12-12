@@ -1,4 +1,5 @@
 #include "mission_internal.hpp"
+#include "expo_data.hpp"
 
 #include "briar_mission_data.hpp"
 #include "scout_data.hpp"
@@ -43,7 +44,10 @@ float ease(double t) {
 
 float bearing(Vec3 from, Vec3 to) { return std::atan2(to.x - from.x, to.z - from.z); }
 
-Vec3 pad(bool burned) { return burned ? southPad : northPad; }
+Vec3 pad(bool burned, bool atExpo) {
+    if (atExpo) return burned ? expo::fair : expo::field;
+    return burned ? southPad : northPad;
+}
 
 Vec3 approachBeacon(bool legacy, bool burned, size_t index) {
     if (legacy) return (burned ? southGlide : northGlide)[index];
@@ -64,7 +68,9 @@ void MissionController::beginScoutFlightLeg() {
     scout_.flightFrom = scout_.flightPosition;
     scout_.progress = 0;
     scout_.flightLateral = 0.f;
-    const Vec3 center = approachBeacon(legacyScout_, state_.operation.clearingBurned, view.beaconIndex);
+    const Vec3 center = state_.expo.active ?
+        (state_.operation.clearingBurned ? expo::fairApproach : expo::fieldApproach)[view.beaconIndex] :
+        approachBeacon(legacyScout_, state_.operation.clearingBurned, view.beaconIndex);
     const Vec3 course = center - scout_.flightFrom;
     scout_.flightRange = length(course);
     scout_.flightHeading = normalized(course);
@@ -84,7 +90,6 @@ void MissionController::startScoutOperation(Snapshot& snap, Vec3& position, floa
     if (retry) restoreCheckpointStats();
     state_.operation.clearingBurned = retry && checkpoint_.clearingBurned;
     scout_.port = retry && checkpoint_.scoutPort;
-    host.useMissionScene(missionScene(state_.chapter, stage));
     enterScoutStage(stage, host);
     position = retry ? checkpoint_.operationSpawn : road;
     yaw = bearing(position, operationGoal_);
@@ -129,23 +134,30 @@ void MissionController::enterScoutStage(OperationStage stage, MissionHost& host)
     state_.letterbox = 0;
     state_.flagshipBeam = false;
     state_.dishLink = false;
+    const bool atExpo = state_.expo.active;
     switch (stage) {
     case OperationStage::ScoutApproach:
         if (!legacyScout_) {
             if (!agents_[0].used) {
-                spawnCommander(approach + Vec3{0, 0, -2.f}, 0);
+                spawnCommander((atExpo ? expo::observatory : approach) + Vec3{0, 0, -2.f}, 0);
                 if (noraAlive_) {
-                    spawnCivilian(noraSlot, -1, dishOperator, 0, uint8_t(nora));
+                    spawnCivilian(noraSlot, -1, atExpo ? expo::booth : dishOperator, 0, uint8_t(nora));
                     agents_[noraSlot].civilian = CivilianOutcome::Sheltered;
-                    agents_[noraSlot].goal = dishOperator;
+                    agents_[noraSlot].goal = atExpo ? expo::booth : dishOperator;
                 }
             }
             commanderHolds_ = true;
-            commanderPost_ = approach + Vec3{0, 0, -2.f};
-            operationGoal_ = overlook;
+            commanderPost_ = (atExpo ? expo::observatory : approach) + Vec3{0, 0, -2.f};
+            operationGoal_ = atExpo ? expo::overlook : overlook;
             view.capture = 0;
             op.lock = 0;
             op.pulled = false;
+            if (atExpo) {
+                setObjective("FIND THE LAST SCOUT", "FOLLOW THE SCOREBOARD TO THE RETRIEVAL BEAM");
+                caption("DUSTOFF-1", op.clearingBurned ? "FIELD LOST. RECOVER THAT LAST SCOUT AND BRING IT TO THE FAIRGROUND."
+                    : "THE FIELD IS CLEAR. ONE SCOUT LEFT BY THE SCOREBOARD. WE NEED ITS LOGS.", host, 5);
+                break;
+            }
             setObjective("INVESTIGATE THE LAST SCOUT", "FOLLOW THE NORTH STONE WALL TO THE OVERLOOK");
             setRadio(Line::ArrayScoutSighted, 3.8f, host, false, RadioStory);
             break;
@@ -258,20 +270,25 @@ void MissionController::enterScoutStage(OperationStage stage, MissionHost& host)
         dismissRadio(host);
         if (legacyScout_)
             setRadio(noraAlive_ ? Line::NoraFleetLocked : Line::DeltaFleetCommitted, 4.6f, host, !noraAlive_, RadioStory);
+        if (atExpo) {
+            setObjective("BRING THE SCOUT HOME", op.clearingBurned ? "LOOK AT THE FAIRGROUND / SIGNAL" : "LOOK AT THE STADIUM / SIGNAL");
+            caption("DUSTOFF-1", op.clearingBurned ? "FOLLOW THE BEACONS TO THE FAIRGROUND." : "FOLLOW THE BEACONS TO THE EXPO STADIUM.", host);
+            break;
+        }
         setRadio(op.clearingBurned ? Line::ScoutRoadLanding : Line::ScoutClearLanding, 3.8f, host, false, RadioStory);
         break;
     case OperationStage::ScoutFlight:
         scout_.flightPosition = flightStart;
         scout_.chaseHeading = {};
         view.beaconIndex = 0;
-        view.beaconCount = legacyScout_ ? std::size(northGlide) :
+        view.beaconCount = atExpo ? std::size(expo::fieldApproach) : legacyScout_ ? std::size(northGlide) :
             op.clearingBurned ? std::size(southValleyGlide) : std::size(northValleyGlide);
         beginScoutFlightLeg();
         operationHasGoal_ = false;
         setObjective("FLY THE SCOUT TO DUSTOFF", "STEER LEFT OR RIGHT THROUGH THE APPROACH BEACONS");
         break;
     case OperationStage::ScoutRecovery: {
-        const Vec3 landing = pad(op.clearingBurned);
+        const Vec3 landing = pad(op.clearingBurned, state_.expo.active);
         const Vec3 ally = landing + Vec3{4.6f, 0, 2.8f};
         if (noraAlive_) {
             spawnCivilian(noraSlot, -1, ally, pi, uint8_t(nora));
@@ -368,9 +385,10 @@ void MissionController::stepScout(Snapshot& snap, const Input& input, double dt,
         }
     };
     const auto transfer = [&](OperationStage next, Vec3 at, float yaw) {
-        const auto targetScene = missionScene(state_.chapter, next);
+        const auto targetScene = missionScene(state_.chapter, next, state_.expo.active);
         clearCrew();
         host.useMissionScene(targetScene);
+        host.openPartition(state_.expo.open);
         host.transferPlayer(at, yaw);
         snap.brokenGlass = targetScene == ArenaScene::Estate ? uint64_t(28) : 0;
         enterScoutStage(next, host);
@@ -402,26 +420,27 @@ void MissionController::stepScout(Snapshot& snap, const Input& input, double dt,
         if (elapsed_ >= scout_.diversionUntil) view.chuteActive = false;
     }
 
+    const auto pickupBeam = state_.expo.active ? expo::retrieval : ridgeRetrieval;
     switch (op.stage) {
     case OperationStage::ScoutApproach: {
         if (!legacyScout_) {
-            if (operation_.cue == 0 && near(overlook, 5.f)) {
+            if (operation_.cue == 0 && near(state_.expo.active ? expo::overlook : overlook, 5.f)) {
                 operation_.cue = 1;
                 scout_.progress = elapsed_;
-                operationGoal_ = ridgeRetrieval;
-                state_.holdCenter = ridgeRetrieval;
+                operationGoal_ = pickupBeam;
+                state_.holdCenter = pickupBeam;
                 state_.holdRadius = 2.25f;
                 setObjective("BOARD THE SCOUT", "STEP INTO THE RETRIEVAL BEAM / HOLD SIGNAL");
                 setRadio(Line::ArrayScoutTag, 4.2f, host, false, RadioStory);
-                host.playSound(Sound::RayCharge, .62f, true, ridgeRetrieval);
+                host.playSound(Sound::RayCharge, .62f, true, pickupBeam);
             }
             if (operation_.cue == 0) break;
             const double since = elapsed_ - scout_.progress;
             const double lift = std::fmod(since, 8.);
             view.retrievalCrew = true;
             view.cargoVisible = lift < 4.2;
-            view.cargo = ridgeRetrieval + Vec3{-1.2f, .7f + 19.f * ease(lift / 4.2), .15f};
-            if (near(ridgeRetrieval, 2.25f) && since >= 2.2) {
+            view.cargo = pickupBeam + Vec3{-1.2f, .7f + 19.f * ease(lift / 4.2), .15f};
+            if (near(pickupBeam, 2.25f) && since >= 2.2) {
                 setSignalHint("HOLD SIGNAL TO RIDE THE BEAM");
                 if (signalHeld_) view.capture = std::min(1.f, view.capture + float(dt));
                 else view.capture = 0.f;
@@ -474,7 +493,7 @@ void MissionController::stepScout(Snapshot& snap, const Input& input, double dt,
     }
     case OperationStage::ScoutBoard: {
         const Vec3 eye = scout_.cargoFrom + Vec3{0, 1.65f + 14.8f * ease(t / 3.8), 0};
-        const Vec3 target = (legacyScout_ ? retrieval : ridgeRetrieval) + Vec3{0, 22.f, .9f};
+        const Vec3 target = (legacyScout_ ? retrieval : pickupBeam) + Vec3{0, 22.f, .9f};
         lookAt(snap, eye, target, 74);
         state_.fade = ease((t - 2.7) / 1.05);
         if (t >= 4.0 || (t > 1.1 && (input.edge(Jump) || input.edge(Confirm)))) {
@@ -691,8 +710,8 @@ void MissionController::stepScout(Snapshot& snap, const Input& input, double dt,
         if (scout_.progress >= range) {
             host.playSound(Sound::RadioChirp, .56f, false, {});
             if (++view.beaconIndex == view.beaconCount) {
-                const Vec3 at = disembark(pad(op.clearingBurned));
-                transfer(OperationStage::ScoutRecovery, at, bearing(at, pad(op.clearingBurned)));
+                const Vec3 at = disembark(pad(op.clearingBurned, state_.expo.active));
+                transfer(OperationStage::ScoutRecovery, at, bearing(at, pad(op.clearingBurned, state_.expo.active)));
             } else {
                 beginScoutFlightLeg();
             }
@@ -708,7 +727,7 @@ void MissionController::stepScout(Snapshot& snap, const Input& input, double dt,
         view.landingGear = ease(t / 1.1);
 #endif
         if (state_.cinematic) {
-            const Vec3 landing = pad(op.clearingBurned);
+            const Vec3 landing = pad(op.clearingBurned, state_.expo.active);
             const Vec3 eye = landing + Vec3{-12.5f + 3.f * ease(t / 2.8), 3.8f, -9.6f};
             lookAt(snap, eye, landing + Vec3{0, 8.f - 5.8f * ease(t / 2.55), 0}, 65);
             state_.fade = 1.f - ease(t / .65);
@@ -729,7 +748,9 @@ void MissionController::stepScout(Snapshot& snap, const Input& input, double dt,
             const Line reunion = !noraAlive_ ? Line::DeltaRememberNora :
                                  state_.civiliansBoarded >= 2 ? Line::NoraReuniteBoth :
                                  state_.civiliansBoarded == 1 ? Line::NoraReuniteOne : Line::NoraReuniteAlone;
-            setRadio(reunion, 3.4f, host, !noraAlive_, RadioUrgent);
+            if (reunion == Line::NoraReuniteOne && familyFlags_)
+                caption("NORA MARSH", familyFlags_ & benAboard ? "WE DID IT. LET'S GO FIND BEN." : "IT WORKED. DAD'S WAITING FOR US.", host);
+            else setRadio(reunion, 3.4f, host, !noraAlive_, RadioUrgent);
         }
         if (operation_.cue != 0 && !radioSpeaking()) {
             state_.fade = ease((elapsed_ - operation_.lineAt - radioReadSeconds_) / 1.3);
@@ -738,6 +759,7 @@ void MissionController::stepScout(Snapshot& snap, const Input& input, double dt,
                 std::snprintf(state_.epilogue, sizeof(state_.epilogue),
                               legacyScout_ ? "SCOUT RECOVERED AT %s. FEDERAL TEAM INBOUND."
                                            : "SCOUT SAFE AT %s. FLIGHT LOGS IN FEDERAL HANDS.",
+                              state_.expo.active ? (op.clearingBurned ? "THE FAIRGROUND" : "SUMMIT VALLEY EXPO CENTER") :
                               op.clearingBurned ? "SOUTH ROAD" : "NORTH CLEARING");
                 snap.match = Match::Results;
             }
@@ -762,16 +784,16 @@ void MissionController::publishScoutFleet() {
     } else {
         if (op.stage == OperationStage::ScoutFlight) {
             state_.fleetShift[2] = scout_.flightPosition - scoutShipPosition;
-            state_.fleetShift[0] = legacyScout_ ? Vec3{-110, -24, 15} : groundedValley - flagshipPosition;
+            state_.fleetShift[0] = legacyScout_ ? Vec3{-110, -24, 15} : (state_.expo.active ? expo::ridge + Vec3{0, 5, 0} : groundedValley) - flagshipPosition;
             return;
         }
         const auto landed = op.stage == OperationStage::ScoutRecovery;
         const float k = landed ? ease(operation_.stageTime / 2.55) : 1.f;
-        const Vec3 touchdown = pad(op.clearingBurned) +
+        const Vec3 touchdown = pad(op.clearingBurned, state_.expo.active) +
             Vec3{legacyScout_ ? (1.f - k) * 2.8f : 0.f, 1.9f + (1.f - k) * (legacyScout_ ? 12.9f : 10.1f), 0};
-        const Vec3 hover = legacyScout_ ? retrieval : ridgeRetrieval;
+        const Vec3 hover = legacyScout_ ? retrieval : state_.expo.active ? expo::retrieval : ridgeRetrieval;
         state_.fleetShift[2] = (landed ? touchdown : hover + Vec3{0, 23.f, 0}) - scoutShipPosition;
-        if (!legacyScout_) state_.fleetShift[0] = groundedValley - flagshipPosition;
+        if (!legacyScout_) state_.fleetShift[0] = (state_.expo.active ? expo::ridge + Vec3{0, 5, 0} : groundedValley) - flagshipPosition;
         else if (landed) state_.fleetShift[0] = {-110, -24, 15};
     }
 }

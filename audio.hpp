@@ -18,6 +18,7 @@ public:
     void playCampaignVoice(CampaignVoiceCue cue);
     void loop(Sound sound, float gain, float pan = 0);
     void stop(Sound sound);
+    void setTruckSpeed(bool running, float speed);
     void stopSpeech();
     void pauseSpeech(bool paused);
     // Exactly one producer (simulation) and one consumer (PCM/DMA thread).
@@ -79,7 +80,9 @@ private:
     std::array<std::atomic<uint32_t>, size_t(Sound::Count)> loopGenerations_;
     std::atomic<bool> speechPaused_{false};
     std::atomic<uint32_t> write_{0}, read_{0}, dropped_{0};
-    std::atomic<int> volume_{70};
+    std::atomic<int> volume_{70}, truckHz_{0};
+    uint32_t enginePhase_ = 0;
+    int engineLevel_ = 0;
     std::atomic<Speaker> speaking_{Speaker::None};
 };
 

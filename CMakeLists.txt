@@ -5,7 +5,7 @@ include(CTest)
 option(FOD_DESKTOP "Build the interactive SDL2 host application" ON)
 find_package(ZLIB 1.2.9 REQUIRED)
 
-add_library(fod_core app.cpp assets.cpp audio.cpp game.cpp hud.cpp light.cpp mission.cpp mission_operations.cpp mission_plasma.cpp mission_scout.cpp render.cpp trace.cpp host/briar_house.cpp)
+add_library(fod_core app.cpp assets.cpp audio.cpp game.cpp hud.cpp light.cpp mission.cpp mission_field.cpp mission_expo.cpp mission_operations.cpp mission_plasma.cpp mission_scout.cpp render.cpp trace.cpp host/briar_house.cpp)
 set(surface_tiles "${CMAKE_CURRENT_SOURCE_DIR}/assets/desktop-surfaces.rgb565.z")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${surface_tiles}")
 file(READ "${surface_tiles}" surface_bytes HEX)

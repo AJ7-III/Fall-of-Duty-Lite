@@ -20,6 +20,11 @@ Mixer::Mixer(const Assets& assets, uint32_t voiceSeed) : assets_(assets), voiceS
 
 void Mixer::setVolume(int percent) { volume_.store(std::clamp(percent, 0, 100), std::memory_order_relaxed); }
 
+void Mixer::setTruckSpeed(bool running, float speed) {
+    const int hz = 43 + int(std::clamp(std::abs(speed), 0.f, 12.f) * 6.f);
+    truckHz_.store(running ? hz : 0, std::memory_order_relaxed);
+}
+
 void Mixer::push(Command command) {
     const uint32_t write = write_.load(std::memory_order_relaxed);
     if (write - read_.load(std::memory_order_acquire) == queue_.size()) {
@@ -241,9 +246,20 @@ void Mixer::mix(int16_t* stereo, size_t frames) {
         ? std::min(speechFrames, speech_.chirpFrames - speech_.cursor) : 0;
     const size_t campaignVoiceStart = speech_.campaign && speechGain ? chirpFrames : speechFrames;
     if (speechPaused || !volume) campaignFadeFrames_ = 0;
+    // Two harmonics and a short gain ramp. Keep all oscillator state on the audio thread.
+    const int engineHz = truckHz_.load(std::memory_order_relaxed);
+    const uint32_t phaseStep = uint32_t(0xffffffffu / audioHz) * uint32_t(engineHz ? engineHz : 43);
+    const int engineTarget = engineHz ? 96 + engineHz : 0;
     int voiced = 0;
     for (size_t frame = 0; frame < frames; ++frame) {
         int sumLeft = 0, sumRight = 0;
+        if (engineTarget || engineLevel_) {
+            engineLevel_ += (engineTarget > engineLevel_) - (engineTarget < engineLevel_);
+            enginePhase_ += phaseStep;
+            const auto triangle = [](uint32_t phase) { return 64 - std::abs(int(phase >> 24) - 128); };
+            const int motor = 2 * triangle(enginePhase_) + triangle(enginePhase_ * 3u);
+            sumLeft = sumRight = motor * engineLevel_ * volume / 8;
+        }
         for (size_t i = 0; i < activeCount;) {
             const auto& mix = active[i];
             auto& voice = *mix.voice;
