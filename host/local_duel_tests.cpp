@@ -2,6 +2,7 @@
 #include "briar_house.hpp"
 #include "game.hpp"
 #include "game_data.hpp"
+#include "light.hpp"
 #include "npc_motion.hpp"
 
 #include <algorithm>
@@ -23,6 +24,50 @@ void testLocalDuelDesktop(const Assets& assets, bool live, int width);
 void testLocalCampaignDesktop(const Assets& assets);
 
 namespace {
+void checkDesktopSky(const DesktopSky& sky) {
+    constexpr int side = desktopSkyFaceSize;
+    for (const auto& face : sky) CHECK(face.size() == side * side);
+    // The cross product gives the same traversal direction on both faces,
+    // including edges where one face's row is the other's reversed column.
+    const auto edge = [](SkyAxes face, Vec3 neighbor, Vec3 along, int k) {
+        const auto coordinate = [&](Vec3 axis) {
+            const float toward = dot(axis, neighbor);
+            if (toward != 0) return toward > 0 ? side - 1 : 0;
+            return dot(axis, along) > 0 ? k : side - 1 - k;
+        };
+        return coordinate(face.vertical) * side + coordinate(face.right);
+    };
+    for (size_t i = 0; i < sky.size(); ++i) {
+        for (size_t j = i + 1; j < sky.size(); ++j) {
+            const auto a = skyAxes[i], b = skyAxes[j];
+            if (dot(a.normal, b.normal) != 0) continue;
+            const Vec3 along = cross(a.normal, b.normal);
+            for (int k = 0; k < side; ++k)
+                CHECK(sky[i][edge(a, b.normal, along, k)] == sky[j][edge(b, a.normal, along, k)]);
+        }
+    }
+}
+
+void checkEveningLight(const Assets& assets) {
+    CHECK(assets.expo);
+    SceneLight light;
+    light.bake(assets, *assets.expo, true);
+    CHECK(light.diffuse[90].b > light.diffuse[90].r);
+    CHECK(light.diffuse[236].r > light.diffuse[236].b);
+    // Look along the actual shadow-casting direction on the west (-X) face.
+    constexpr int side = desktopSkyFaceSize;
+    const SkyAxes west = skyAxes[3];
+    const auto coord = [&](Vec3 axis) {
+        const float u = dot(light.sun, axis) / dot(light.sun, west.normal);
+        CHECK(u >= -1.f && u <= 1.f);
+        return int((u + 1.f) * .5f * (side - 1) + .5f);
+    };
+    const uint32_t disk = assets.desktopDusk[3][coord(west.vertical) * side + coord(west.right)];
+    CHECK((disk >> 16) > 240 && ((disk >> 8) & 255) > 205 && (disk & 255) > 155);
+    const uint32_t zenith = assets.desktopDusk[4][(side / 2) * side + side / 2];
+    CHECK((zenith & 255) > (zenith >> 16));
+}
+
 Input buttons(uint32_t held, uint32_t pressed = 0) {
     Input input;
     input.held = held;
@@ -215,12 +260,9 @@ int main(int argc, char** argv) {
         buildBriarHouse(assets, BriarHouseMode::Invasion, CampaignArt::Desktop);
         CHECK(!assets.desktopScout.triangles.empty());
         CHECK(!assets.desktopAttackDrone.triangles.empty() && !assets.desktopJammer.triangles.empty());
-        for (const auto* sky : {&assets.desktopDusk, &assets.desktopTimberlineSky}) {
-            constexpr size_t side = desktopSkyFaceSize;
-            for (const auto& face : *sky) CHECK(face.size() == side * side);
-            for (size_t y = 0; y < side; ++y)
-                CHECK((*sky)[0][(y + 1) * side - 1] == (*sky)[2][y * side]);
-        }
+        checkDesktopSky(assets.desktopDusk);
+        checkDesktopSky(assets.desktopTimberlineSky);
+        checkEveningLight(assets);
         for (size_t i = 0; i < assets.campaignPeople.size(); ++i) {
             const auto& person = assets.campaignPeople[i];
             const auto role = CampaignHuman(i);

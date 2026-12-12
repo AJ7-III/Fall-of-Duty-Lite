@@ -171,8 +171,9 @@ void writeCampaignHead(CreatureWriter& w, const HumanPose& pose, CampaignHuman p
 
     // A separately shaped cap or hair silhouette identifies each character from behind.
     if (delta || lead) {
-        w.tube({at(0, .031f, -.018f), at(0, .094f, -.020f), at(0, .143f, -.019f), at(0, .164f, -.019f)},
-               {.092f, .113f, .091f, .042f}, {.101f, .121f, .090f, .056f}, 12, side, m.gear, false);
+        w.tube({at(0, .031f, -.018f), at(0, .094f, -.020f), at(0, .143f, -.019f), at(0, .164f, -.019f),
+                at(0, .169f, -.019f)},
+               {.092f, .113f, .091f, .042f, 0}, {.101f, .121f, .090f, .056f, 0}, 12, side, m.gear, false);
         w.tube({at(0, .055f, -.015f), at(0, .072f, -.019f)}, {.105f, .109f}, {.120f, .122f}, 12, side, m.seam, false);
         for (const float s : {-1.f, 1.f}) {
             w.tube({at(s * .088f, .034f, -.032f), at(s * .112f, .026f, -.033f)},
@@ -186,8 +187,9 @@ void writeCampaignHead(CreatureWriter& w, const HumanPose& pose, CampaignHuman p
         }
     } else if (walt || partner) {
         const float brim = walt ? .13f : .155f;
-        w.tube({at(0, .052f, -.009f), at(0, .090f, -.014f), at(0, .134f, -.018f), at(0, .145f, -.012f)},
-               {.098f, .108f, .080f, .029f}, {.095f, .109f, .078f, .042f}, 12, side, m.gear, false);
+        w.tube({at(0, .052f, -.009f), at(0, .090f, -.014f), at(0, .134f, -.018f), at(0, .145f, -.015f),
+                at(0, .149f, -.018f)},
+               {.098f, .108f, .080f, .029f, 0}, {.095f, .109f, .078f, .042f, 0}, 12, side, m.gear, false);
         w.quad(at(-.077f, .063f, .063f), at(.077f, .063f, .063f), at(.064f, .053f, brim),
                at(-.064f, .053f, brim), at(0, .030f, .105f), m.seam);
         w.quad(at(-.066f, .051f, brim), at(.066f, .051f, brim), at(.064f, .057f, brim),
@@ -489,7 +491,7 @@ void buildCampaignPeople(Assets& assets) {
         const CharacterMaterials m{plain(d.skin), plain(d.shadow), plain(d.hair), campaignFabric(assets, d.jacket),
                                    plain(d.seam), campaignFabric(assets, d.pants), plain(d.gear), plain(d.accent),
                                    boot, eye, iris, metal, plain(d.skin)};
-        for (const auto id : {m.skin, m.shadow, m.face, m.hair, m.jacket, m.pants, m.boot})
+        for (const auto id : {m.skin, m.shadow, m.face, m.hair, m.jacket, m.pants, m.boot, m.gear, m.seam})
             assets.materials[id].finish = Finish::Curved;
         pigmentTile(assets, m.face, [&](int x, int y) {
             const float across = std::abs((x + .5f) / 64.f - .5f), down = (y + .5f) / 64.f;
@@ -736,6 +738,51 @@ float cloudNoise(Vec3 p) {
     return back + (front - back) * w;
 }
 
+// All features use world directions, including the distant ridgeline. Adjacent
+// cube faces must agree on their shared edge, even across the sunset.
+Vec3 eveningSky(Vec3 dir, float forms, float band, float veil, float lift) {
+    const float facing = std::clamp(dot(dir, normalized(duskLightDir)), 0.f, 1.f);
+    const float west = facing * facing;
+    const float amber = west * west;
+    const float glow = amber * amber;
+    const float high = smoothStep((lift - .32f) / .38f);
+    const Vec3 horizon = mix({157, 91, 126}, {255, 160, 87}, west);
+    const Vec3 blush = mix({84, 62, 111}, {241, 103, 83}, amber);
+    Vec3 sky = mix(horizon, blush, smoothStep((lift - .13f) / .30f));
+    sky = mix(sky, {27, 48, 89}, high);
+    sky = mix(sky, {9, 25, 54}, smoothStep((lift - .62f) / .35f));
+
+    // Light the lower cloud edges and keep the upper sky dark enough for stars.
+    const float cloud = smoothStep((forms - .39f) / .23f) * band;
+    const float lining = smoothStep((forms - .36f) / .14f) * (1.f - smoothStep((forms - .50f) / .12f));
+    sky = mix(sky, mix({42, 43, 82}, {158, 65, 93}, amber), .66f * cloud);
+    sky += Vec3{56, 44, 27} * (lining * amber) + mix({18, 22, 36}, {50, 32, 24}, amber) * (.45f * veil);
+    if (high > 0) {
+        const float star = smoothStep((cloudNoise(dir * 97.f) - .90f) * 12.f);
+        sky += Vec3{159, 178, 201} * (star * high * (1.f - cloud));
+    }
+    // Soft halo around a crisp, cream-colored disk. The falloff uses the
+    // squared chord distance, avoiding an inverse cosine for every texel.
+    const float distance2 = 2.f * (1.f - facing);
+    sky += Vec3{36, 71, 46} * (glow / (1.f + 24.f * distance2));
+    const float disk = smoothStep((.0088f - distance2) / .0022f);
+    sky = mix(sky, {255, 243, 202}, disk * (1.f - .16f * cloud));
+
+    if (dir.y < .34f) {
+        const Vec3 foreground = mix({33, 48, 76}, {96, 55, 85}, west);
+        if (dir.y <= 0.f) return foreground;
+        const Vec3 azimuth = normalized({dir.x, 0, dir.z});
+        const float folds = cloudNoise(azimuth * 8.f + Vec3{11, 5, 13});
+        const float crags = cloudNoise(azimuth * 29.f + Vec3{2, 0, 21});
+        const float ridge = .138f + .148f * folds + .046f * crags;
+        const float pineLine = .069f + .105f * (1.f - folds) + .035f * crags;
+        const Vec3 distant = mix({69, 58, 95}, {184, 83, 83}, amber);
+        sky = mix(sky, distant, smoothStep((ridge - dir.y) * 135.f));
+        sky = mix(sky, foreground, smoothStep((pineLine - dir.y) * 150.f));
+    }
+    return sky;
+}
+
 void buildDesktopSkies(Assets& assets) {
     const auto packed = [](Vec3 v) {
         const auto channel = [](float x) { return uint32_t(std::clamp(int(x + .5f), 0, 255)); };
@@ -749,7 +796,9 @@ void buildDesktopSkies(Assets& assets) {
         dusk.resize(size * size);
         basin.resize(size * size);
         for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) {
-            const float u = 2.f * x / (size - 1) - 1.f, v = 2.f * y / (size - 1) - 1.f;
+            // Opposite edge directions must produce exactly opposite coordinates.
+            const float u = (2 * x - (size - 1)) / float(size - 1);
+            const float v = (2 * y - (size - 1)) / float(size - 1);
             const Vec3 dir = normalized(normal + right * u + vertical * v);
             const float lift = std::max(0.f, dir.y);
             const float horizon = std::exp(-6.2f * lift);
@@ -773,21 +822,11 @@ void buildDesktopSkies(Assets& assets) {
             const float night = smoothStep(lift * 1.47f);
             const float below = smoothStep(-dir.y * 1.9f);
 
-            Vec3 sunset = mix({128, 115, 139}, {28, 49, 83}, night);
-            sunset += Vec3{87, 37, -13} * (facing * (.31f + .69f * horizon)) +
-                      Vec3{55, 12, -20} * (horizon * west * west) +
-                      Vec3{44, 85, 78} * low +
-                      Vec3{27, 43, 63} * std::pow(west, 430.f);
-            const Vec3 shadow = mix({46, 61, 99}, {130, 71, 99}, facing * (.55f + .45f * horizon));
-            sunset = mix(sunset, shadow, band * .66f);
+            const Vec3 sunset = eveningSky(dir, forms, band, veil, lift);
             const float litRim = smoothStep((forms - .38f) / .14f) * (1.f - smoothStep((forms - .52f) / .17f)) * above;
-            sunset += Vec3{61, 41, 21} * (litRim * facing * .92f) +
-                      mix({16, 22, 34}, {42, 22, 14}, facing) * (veil * .50f);
-            sunset = mix(sunset, {69, 66, 80}, below * .86f);
-
-            Vec3 alpine = mix({157, 173, 181}, {58, 94, 129}, night);
-            alpine += Vec3{47, 30, 11} * (horizon * facing) + Vec3{23, 28, 30} * low;
-            alpine = mix(alpine, mix({88, 112, 141}, {141, 131, 132}, horizon * facing), band * .63f);
+            Vec3 alpine = mix({176, 185, 200}, {34, 73, 119}, night);
+            alpine += Vec3{74, 30, 2} * (horizon * facing) + Vec3{38, 30, 17} * low;
+            alpine = mix(alpine, mix({77, 100, 141}, {175, 129, 132}, horizon * facing), band * .63f);
             alpine += Vec3{32, 33, 30} * (veil * .68f + litRim * (.18f + .35f * facing));
             alpine = mix(alpine, {102, 119, 135}, below * .87f);
 

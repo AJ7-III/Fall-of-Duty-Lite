@@ -133,6 +133,7 @@ struct Primitive {
     bool mipmapped = false;
 #ifndef ESP_PLATFORM
     uint8_t reflection = 0;
+    uint16_t tint = 0; // Zero uses the scene reflection color.
 #endif
 };
 
@@ -141,6 +142,7 @@ struct Shade {
     uint16_t patch = SceneLight::noPatch;
 #ifndef ESP_PLATFORM
     uint8_t reflection = 0;
+    uint16_t tint = 0;
 #endif
 };
 
@@ -255,6 +257,29 @@ uint16_t blend(uint16_t a, uint16_t b, unsigned alpha) {
 }
 
 #ifndef ESP_PLATFORM
+// A broad light wraps around the turn of a cheek or sleeve. Keep the
+// straight portion of the diffuse response outside the transition.
+uint8_t softLevel(const SurfaceLight& light, Vec3 n, unsigned exposure) {
+    const float sun = dot(n, light.beam);
+    constexpr float radius = .18f;
+    const float edge = std::max(sun + radius, 0.f);
+    const float direct = sun > radius ? sun : edge * edge / (4.f * radius);
+    const float value = light.fill + dot(n, light.lift) + direct + std::max(0.f, dot(n, light.local));
+    return uint8_t(std::clamp(value * exposure + .5f, 1.f, 255.f));
+}
+
+void rimLight(Shade& shade, Vec3 n, Vec3 towardEye, Vec3 sun, Vec3 up, unsigned exposure) {
+    const float rim = 1.f - std::clamp(dot(n, towardEye), 0.f, 1.f);
+    const float facing = dot(n, sun);
+    const float sky = std::clamp(.65f + .55f * dot(n, up), 0.f, 1.f);
+    const float strength = rim * rim * (.16f + .28f * std::abs(facing)) * sky;
+    const unsigned alpha = unsigned(exposure * strength);
+    if (alpha < 4) return; // Below the first step of the RGB565 blend.
+    shade.reflection = uint8_t(alpha);
+    const unsigned warmth = unsigned(std::clamp(96.f + facing * 320.f, 0.f, 255.f));
+    shade.tint = blend(rgb(121, 206, 240), rgb(255, 187, 119), warmth);
+}
+
 uint8_t reflectedLight(Finish finish, Vec3 outward, Vec3 towardEye, Vec3 sun, Vec3 up, unsigned exposure) {
     if (finish != Finish::Steel && finish != Finish::Paint && finish != Finish::Glass) return 0;
     const Vec3 n = normalized(outward), eye = normalized(towardEye);
@@ -823,27 +848,37 @@ struct Renderer::Impl {
         }
     }
 
-    // The color tracks the western sky. The depth curve only rebuilds as the mist thickens.
+    bool desktopSunset() const {
+#ifndef ESP_PLATFORM
+        return !assets.desktopDusk[0].empty() && !timberline && !aboardScout;
+#else
+        return false;
+#endif
+    }
+
+    // The color tracks the western sky. Rebuild the depth curve on density or sky changes.
     void updateDuskMist(float density, Vec3 lookDir) {
         density = std::clamp(density, 0.25f, 1.0f);
-        const float sunAlign = std::clamp(dot(lookDir, sunsetSunDir) * 0.5f + 0.5f, 0.f, 1.f);
+        const bool evening = desktopSunset();
+        const float sunAlign = std::clamp(dot(lookDir, evening ? duskLightDir : sunsetSunDir) * 0.5f + 0.5f, 0.f, 1.f);
         const float warm = sunAlign * sunAlign * 0.45f + sunAlign * 0.55f;
         const float cold = std::clamp((density - .72f) * 3.f, 0.f, .8f);
         const auto shade = rgbClamped(127.f - 35.f * cold, 113.f + 3.f * cold, 133.f + 19.f * cold);
         const uint16_t tone = timberline
             ? blend(rgb(91, 110, 134), rgb(166, 183, 197), unsigned(warm * 156.f))
+            : evening ? blend(rgb(65, 65, 104), rgb(226, 113, 92), unsigned(warm * warm * (230.f - cold * 78.f)))
             : blend(shade, rgb(222, 139, 102), unsigned(warm * (248.f - cold * 96.f)));
         if (tone != duskMistColor) {
             duskMistColor = tone;
             const uint32_t channels = ((uint32_t(tone) << 16) | tone) & 0x07e0f81f;
             for (uint32_t level = 0; level < hazeBlend.size(); ++level) hazeBlend[level] = channels * level;
         }
-        const int bucket = int(density * 40.f + 0.5f);
+        const int bucket = int(density * 40.f + 0.5f) * 2 + int(evening);
         if (bucket == duskMistBucket) return;
         duskMistBucket = bucket;
         const float start = 13.5f - 7.5f * density;
         const float reach = 35.f - 13.f * density;   // Smooth atmospheric roll-off
-        const float limit = 0.74f + 0.16f * density; // Up to 0.90 in deep distance
+        const float limit = (evening ? .58f : .74f) + .16f * density;
         hazeStart = 1.f / start;
         for (size_t i = 0; i < haze.size(); ++i) {
             const float distance = decodedDepth(uint16_t(i * 64 + 32));
@@ -998,6 +1033,7 @@ struct Renderer::Impl {
         value.patch = shade.patch;
 #ifndef ESP_PLATFORM
         value.reflection = shade.reflection;
+        value.tint = shade.tint;
 #endif
         value.light[0] = shade.corner[0];
         value.light[1] = shade.corner[front ? 2 : 1];
@@ -1107,6 +1143,7 @@ struct Renderer::Impl {
             Primitive clipped{{}, material, lit.patch, {}, mipmapped};
 #ifndef ESP_PLATFORM
             clipped.reflection = lit.reflection;
+            clipped.tint = lit.tint;
 #endif
             if (project(clipped, x, y, z)) enqueue(clipped);
         });
@@ -1213,6 +1250,13 @@ struct Renderer::Impl {
                 const Vec3 n = normalized(cross(dst[tri.b].camera - dst[tri.a].camera, dst[tri.c].camera - dst[tri.a].camera));
                 for (const auto v : {tri.a, tri.b, tri.c}) curvedNormals[v] += n;
             }
+            if (space == MeshSpace::Actor) {
+                // All incident corners share the same unit normal.
+                for (size_t i = 0; i < vertices; ++i) {
+                    Vec3& n = curvedNormals[i];
+                    if (dot(n, n) > 0.f) n = normalized(n);
+                }
+            }
         }
 #endif
         for (const Triangle& tri : base.triangles) {
@@ -1233,23 +1277,31 @@ struct Renderer::Impl {
                 if (invasionDusk && mat.emissive) return Shade{{255, 255, 255}};
                 const Vec3 turned = doubleSided ? cross(b.camera - a.camera, c.camera - a.camera) : normal;
                 const Vec3 outward = front ? turned * -1 : turned;
-                const uint8_t level = enhanced ? movingLight.level(outward, exposure)
-                                               : lightFor(turned, metallic, classicDir);
 #ifndef ESP_PLATFORM
                 if (desktopLighting) {
+                    const bool soft = space == MeshSpace::Actor && rounded(mat.finish);
+                    const Vec3 n = soft ? normalized(outward) : outward;
+                    const uint8_t level = soft ? softLevel(movingLight, n, exposure) : movingLight.level(n, exposure);
                     Shade lit{{level, level, level}};
-                    lit.reflection = reflectedLight(mat.finish, outward, (a.camera + b.camera + c.camera) * -1.f,
-                                                    camSun, camUp, exposure);
                     if (nearModel && rounded(mat.finish)) {
+                        // Leave a trace of each plane in the sculpted character models.
+                        const float weight = soft ? .77f * curveWeight : curveWeight;
                         const auto corner = [&](uint32_t v) {
-                            const uint8_t smooth = movingLight.level(curvedNormals[v] * (front ? -1.f : 1.f), exposure);
-                            return uint8_t(level + (int(smooth) - level) * curveWeight);
+                            const Vec3 cornerNormal = curvedNormals[v] * (front ? -1.f : 1.f);
+                            const uint8_t smooth = soft ? softLevel(movingLight, cornerNormal, exposure)
+                                                        : movingLight.level(cornerNormal, exposure);
+                            return uint8_t(level + (int(smooth) - level) * weight);
                         };
-                        lit = {{corner(tri.a), corner(tri.b), corner(tri.c)}, lit.patch, lit.reflection};
+                        lit = {{corner(tri.a), corner(tri.b), corner(tri.c)}};
                     }
+                    const Vec3 eye = (a.camera + b.camera + c.camera) * -1.f;
+                    if (soft) rimLight(lit, n, normalized(eye), camSun, camUp, exposure);
+                    else lit.reflection = reflectedLight(mat.finish, n, eye, camSun, camUp, exposure);
                     return lit;
                 }
 #endif
+                const uint8_t level = enhanced ? movingLight.level(outward, exposure)
+                                               : lightFor(turned, metallic, classicDir);
                 return Shade{{level, level, level}};
             };
             if (a.projected.depth > 0 && b.projected.depth > 0 && c.projected.depth > 0) {
@@ -1481,6 +1533,7 @@ struct Renderer::Impl {
 #ifndef ESP_PLATFORM
         const auto* gains = surface && desktopLighting && !material->emissive ? terrain->light.diffuse.data() : nullptr;
         const auto fixedGain = gains ? gains[t.light[0]] : SceneLight::Gain{t.light[0], t.light[0], t.light[0]};
+        const uint16_t reflection = t.tint ? t.tint : terrain->light.reflection;
 #endif
         const auto lightPixel = [&](uint16_t texel, unsigned level, unsigned dither = 0) {
 #ifndef ESP_PLATFORM
@@ -1488,7 +1541,7 @@ struct Renderer::Impl {
                 const auto gain = detail ? gains[level] : fixedGain;
                 const uint16_t lit = uint16_t((((texel >> 11) * gain.r + dither) >> 8) << 11 |
                     (((((texel >> 5) & 63) * gain.g + dither) >> 8) << 5) | (((texel & 31) * gain.b + dither) >> 8));
-                return t.reflection ? blend(lit, terrain->light.reflection, t.reflection) : lit;
+                return t.reflection ? blend(lit, reflection, t.reflection) : lit;
             }
 #endif
             return shaded(texel, level, dither);
@@ -3140,9 +3193,10 @@ struct Renderer::Impl {
 
     void valleyMist(float time, float density, float gust) {
         const float baseAlpha = 61.f + density * 100.f;
+        const Vec3 lightDir = desktopSunset() ? duskLightDir : sunsetSunDir;
         for (size_t b = 0; b < geometry->mist.size(); ++b) {
             const auto& bank = geometry->mist[b];
-            const float sun = std::max(0.f, dot(normalized(bank.base - view.position), sunsetSunDir));
+            const float sun = std::max(0.f, dot(normalized(bank.base - view.position), lightDir));
             const auto tint = blend(rgb(111, 128, 157), timberline ? rgb(183, 198, 210) : rgb(219, 162, 132),
                                     unsigned(sun * 203.f));
             for (size_t i = 0; i < mistLayers; ++i) {
@@ -3994,6 +4048,10 @@ struct Renderer::Impl {
             const auto shadows = timestamp();
             if (!title && missionActive) {
 #ifndef ESP_PLATFORM
+                if (desktopLighting && scene == ArenaScene::Expo && !assets.generatorTruck.triangles.empty()) {
+                    const auto& expo = state.mission->expo;
+                    contactShadow(expo.truck, 1.42f, forward(expo.yaw, 0), 1.32f, 132.f);
+                }
                 if (desktopLighting && state.mission->evacVisible) {
                     const Vec3 bird = state.mission->evacPos;
                     const auto pad = mission_detail::timberline::northPad;

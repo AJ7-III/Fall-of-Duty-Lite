@@ -85,6 +85,8 @@ inline constexpr SkyAxes skyAxes[]{
     {{0, 1, 0}, {1, 0, 0}, {0, 0, -1}}, {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},
 };
 inline constexpr Vec3 sunsetSunDir{-0.8780f, 0.1497f, 0.4545f};
+// The disk in the desktop panorama and the terrain's baked shadows share one direction.
+inline constexpr Vec3 duskLightDir{-.8190f, .3396f, .4594f};
 #ifndef ESP_PLATFORM
 constexpr int desktopSkyFaceSize = 256;
 using DesktopSky = std::array<std::vector<uint32_t>, std::size(skyAxes)>;

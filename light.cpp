@@ -27,7 +27,7 @@ constexpr LightProfile daylightProfile{.69f, .69f, .38f, 1.12f, sunward};
 // Colorado dusk sunset: low west-northwest sun casting long alpenglow light against moody twilight shadows.
 constexpr LightProfile basinProfile{.66f, .59f, .43f, 1.05f, {-.49f, .57f, .66f}};
 constexpr LightProfile scoutProfile{.53f, .56f, .19f, .99f, {-.42f, .73f, .54f}};
-constexpr LightProfile duskProfile{.59f, .69f, .52f, 1.1f, {-0.8190f, 0.3396f, 0.4594f}};
+constexpr LightProfile duskProfile{.59f, .69f, .52f, 1.1f, duskLightDir};
 
 // Turf, kerbs and floor slabs stay below the clutter height and never shade the yard.
 // A column that starts below the grounded height stands on the yard.
@@ -277,18 +277,20 @@ void SceneLight::bake(const Assets& assets, const ArenaGeometry& geometry, [[may
     probes_.clear();
     if (weatherSurfaces) {
         struct Spectrum { Vec3 sky, key; uint16_t reflection; };
-        constexpr Spectrum overcast{{.88f, .96f, 1.10f}, {1.04f, 1.01f, .97f}, 0xb65b};
-        constexpr Spectrum evening{{.79f, .88f, 1.15f}, {1.14f, .98f, .82f}, 0xce59};
-        constexpr Spectrum alpine{{.84f, .94f, 1.13f}, {1.09f, 1.02f, .92f}, 0xb6bb};
-        constexpr Spectrum interior{{.68f, .86f, 1.02f}, {1.08f, 1.01f, .86f}, 0xb6da};
+        // Cool skylight in the shade, warm pigment in direct light. Bake the
+        // transition here so the rasterizer still uses a single lookup.
+        constexpr Spectrum overcast{{.80f, .94f, 1.14f}, {1.08f, 1.01f, .92f}, 0xb65b};
+        constexpr Spectrum evening{{.73f, .86f, 1.24f}, {1.22f, .96f, .76f}, 0xe5b4};
+        constexpr Spectrum alpine{{.77f, .96f, 1.16f}, {1.15f, 1.02f, .87f}, 0xb6bb};
+        constexpr Spectrum interior{{.65f, .91f, 1.12f}, {1.11f, 1.01f, .83f}, 0xb6da};
         const auto& spectrum = &profile == &scoutProfile ? interior : &profile == &basinProfile ? alpine :
                                dusk ? evening : overcast;
         reflection = spectrum.reflection;
         for (unsigned i = 0; i < diffuse.size(); ++i) {
             const float energy = i / 255.f;
-            const float t = std::clamp((energy - .42f) * 2.4f, 0.f, 1.f);
+            const float t = std::clamp((energy - .40f) * 1.85f, 0.f, 1.f);
             const Vec3 tint = spectrum.sky + (spectrum.key - spectrum.sky) * (t * t * (3 - 2 * t));
-            const Vec3 gain = tint * (256.f * std::pow(energy, .79f));
+            const Vec3 gain = tint * (256.f * std::pow(energy, .72f));
             const auto channel = [](float n) { return uint16_t(std::min(256.f, n + .5f)); };
             diffuse[i] = {channel(gain.x), channel(gain.y), channel(gain.z)};
         }
